@@ -12,11 +12,15 @@
   #kindrichSaveIndicator{position:fixed;right:18px;bottom:18px;z-index:100000;display:none;align-items:center;gap:8px;padding:8px 11px;border:1px solid #b9c9e5;border-radius:999px;background:#fff;color:#17233a;box-shadow:0 6px 20px rgba(23,35,58,.18);font:600 12px Arial,sans-serif}
   #kindrichSaveIndicator.show{display:flex}
   #kindrichSaveIndicator .loading-spinner{width:12px;height:12px;border-width:2px;border-color:#c8d3e6;border-top-color:#315da8}
+  #kindrichSaveIndicator.success{border-color:#bce3d1;color:#138060;background:#effaf4}
+  #kindrichSaveIndicator.success .loading-spinner{display:none}
+  #kindrichSaveIndicator.error{border-color:#efc9cf;color:#bd4553;background:#fff3f3}
+  #kindrichSaveIndicator.error .loading-spinner{display:none}
   @keyframes kindrichLoadingSpin{to{transform:rotate(360deg)}}
 </style>
 <script>
   (function(){
-    let pending=0,pendingSaves=0;
+    let pending=0,pendingSaves=0,saveHideTimer=null;
     function overlay(){
       let element=document.getElementById('kindrichLoadingOverlay');
       if(element)return element;
@@ -24,9 +28,107 @@
       (document.body||document.documentElement).appendChild(element);return element;
     }
     function saveIndicator(){let element=document.getElementById('kindrichSaveIndicator');if(element)return element;element=document.createElement('div');element.id='kindrichSaveIndicator';element.setAttribute('aria-live','polite');element.setAttribute('aria-busy','true');element.innerHTML='<span class="loading-spinner" aria-hidden="true"></span><span>Saving...</span>';(document.body||document.documentElement).appendChild(element);return element}
-    window.kindrichLoadingStart=function(message){if(/^Saving/i.test(message||'')){pendingSaves++;saveIndicator().classList.add('show');return}pending++;let element=overlay();element.querySelector('[data-loading-message]').textContent=message||'Loading data...';element.classList.add('show');element.setAttribute('aria-busy','true')};
-    window.kindrichLoadingEnd=function(kind){if(kind==='save'){pendingSaves=Math.max(0,pendingSaves-1);if(!pendingSaves){let element=document.getElementById('kindrichSaveIndicator');if(element)element.classList.remove('show')}return}pending=Math.max(0,pending-1);if(!pending){let element=document.getElementById('kindrichLoadingOverlay');if(element){element.classList.remove('show');element.setAttribute('aria-busy','false')}}};
+    function setSaveIndicator(state,message,delay){let element=saveIndicator();clearTimeout(saveHideTimer);element.className='show '+state;element.querySelector('span:last-child').textContent=message;element.title=state==='error'?'Click to retry pending saves':'';element.setAttribute('aria-busy',state==='saving'?'true':'false');if(delay)saveHideTimer=setTimeout(()=>{if(!pendingSaves)element.classList.remove('show')},delay)}
+    window.kindrichLoadingStart=function(message){if(/^Saving/i.test(message||'')){pendingSaves++;setSaveIndicator('saving','Saving...',0);return}pending++;let element=overlay();element.querySelector('[data-loading-message]').textContent=message||'Loading data...';element.classList.add('show');element.setAttribute('aria-busy','true')};
+    window.kindrichLoadingEnd=function(kind){if(kind==='save'){pendingSaves=Math.max(0,pendingSaves-1);let element=document.getElementById('kindrichSaveIndicator');if(!pendingSaves&&element){if(element.classList.contains('success')||element.classList.contains('error'))saveHideTimer=setTimeout(()=>element.classList.remove('show'),1800);else element.classList.remove('show')}return}pending=Math.max(0,pending-1);if(!pending){let element=document.getElementById('kindrichLoadingOverlay');if(element){element.classList.remove('show');element.setAttribute('aria-busy','false')}}};
+    window.kindrichSaveQueued=function(count){setSaveIndicator('saving',count>1?'Saving... '+count+' queued':'Saving...',0)};
+    window.kindrichSaveSuccess=function(){setSaveIndicator('success','Saved',1800)};
+    window.kindrichSaveFailure=function(){setSaveIndicator('error','Save failed — retrying',4500)};
   })();
+</script>
+
+<script>
+(function(){
+  window.addEventListener('load',function(){
+  let activeSummary=null,activeBar=null,summaryObserver=null;
+  function removeFloating(){summaryObserver?.disconnect();summaryObserver=null;activeSummary=null;activeBar?.remove();activeBar=null}
+  function syncFloating(summary,bar){
+    if(!summary||!bar)return;
+    const cards=[...summary.querySelectorAll('.card')].filter(card=>!card.classList.contains('amount-summary-hidden-card')&&!card.querySelector('.amount-summary-hidden'));
+    bar.innerHTML=cards.map(card=>{const label=card.querySelector('label')?.textContent.trim()||'',amount=card.querySelector('strong');if(!label||!amount)return '';const clone=amount.cloneNode(true);clone.removeAttribute('data-amount-summary-markup');clone.removeAttribute('data-currency-bound');clone.removeAttribute('data-currency-value');clone.removeAttribute('data-currency-final');clone.removeAttribute('data-odometer-bound');clone.removeAttribute('data-odometer-value');clone.removeAttribute('data-odometer-final');clone.classList.remove('smooth-currency-counter','rolling-digit-counter','kindrich-summary-amount-changed');clone.querySelectorAll('[data-odometer-bound],[data-currency-bound]').forEach(node=>{node.removeAttribute('data-odometer-bound');node.removeAttribute('data-currency-bound');node.removeAttribute('data-odometer-value');node.removeAttribute('data-currency-value');node.removeAttribute('data-odometer-final');node.removeAttribute('data-currency-final');node.classList.remove('smooth-currency-counter','rolling-digit-counter')});return '<div class="floating-summary-card"><span class="floating-summary-label">'+esc(label)+'</span><strong class="'+esc(amount.className||'')+'"'+(amount.getAttribute('style')?' style="'+esc(amount.getAttribute('style'))+'"':'')+'>'+clone.innerHTML+'</strong></div>'}).join('');
+  }
+  function installFloating(){
+    if(typeof page==='undefined'||page!=='detail'){removeFloating();return}
+    const summary=document.querySelector('#content .detail-summary');if(!summary){removeFloating();return}
+    if(summary!==activeSummary){summaryObserver?.disconnect();activeSummary=summary;activeBar?.remove();activeBar=document.createElement('div');activeBar.id='kindrichFloatingSummary';activeBar.setAttribute('aria-label','Project financial summary');document.body.appendChild(activeBar);syncFloating(summary,activeBar);summaryObserver=new MutationObserver(()=>syncFloating(summary,activeBar));summaryObserver.observe(summary,{subtree:true,childList:true,characterData:true,attributes:true,attributeFilter:['class','style','aria-label']})}
+    const rect=summary.getBoundingClientRect(),visible=rect.top<window.innerHeight&&rect.bottom>0;activeBar.classList.toggle('show',!visible);
+  }
+  window.addEventListener('scroll',installFloating,{passive:true});
+  window.addEventListener('resize',installFloating);
+  const baseRenderWithFloatingSummary=render;
+  render=function(){const result=baseRenderWithFloatingSummary.apply(this,arguments);requestAnimationFrame(installFloating);return result};
+  const floatingSummaryStyle=document.createElement('style');floatingSummaryStyle.textContent='#kindrichFloatingSummary{position:fixed;top:8px;left:calc(248px + 24px);right:24px;z-index:80;display:none;grid-template-columns:repeat(9,minmax(0,1fr));grid-auto-flow:row;gap:5px;overflow:hidden;padding:5px;border:1px solid rgba(92,112,157,.55);border-radius:9px;background:rgba(10,20,43,.96);box-shadow:0 10px 28px rgba(0,0,0,.28);backdrop-filter:blur(8px);pointer-events:none}#kindrichFloatingSummary.show{display:grid}.floating-summary-card{min-width:0;padding:5px 7px;border:1px solid rgba(92,112,157,.45);border-radius:7px;background:rgba(20,37,78,.9);overflow:hidden}.floating-summary-label{display:block;color:#9cabc9;font-size:9px;line-height:1.1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.floating-summary-card strong{display:block;margin-top:3px;font-size:12px!important;line-height:1.1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.floating-summary-card .amount-direction{font-size:11px!important}body:not(.dark-mode) #kindrichFloatingSummary{border-color:#dbe3eb;background:rgba(255,255,255,.97);box-shadow:0 10px 28px rgba(23,35,58,.18)}body:not(.dark-mode) .floating-summary-card{border-color:#e0e7ef;background:#f8fafc}.floating-summary-card strong.positive{color:#138060!important}.floating-summary-card strong.negative{color:#bd4553!important}body:not(.dark-mode) .floating-summary-label{color:#68778a}@media(max-width:1100px){#kindrichFloatingSummary{left:calc(248px + 14px);right:14px;grid-template-columns:repeat(6,minmax(0,1fr))}}@media(max-width:760px){#kindrichFloatingSummary{left:8px;right:8px;top:6px;grid-template-columns:repeat(4,minmax(0,1fr));gap:4px;padding:4px}.floating-summary-card{padding:4px 5px}.floating-summary-card strong{font-size:11px!important}}';document.head.appendChild(floatingSummaryStyle);
+  if(typeof loggedIn!=='undefined'&&loggedIn)requestAnimationFrame(installFloating);
+  });
+})();
+</script>
+
+<script>
+(function(){
+  window.addEventListener('load',function(){
+  db.complianceDocumentTemplates=Array.isArray(db.complianceDocumentTemplates)?db.complianceDocumentTemplates:[];
+  const ensureTemplates=()=>{db.complianceDocumentTemplates=Array.isArray(db.complianceDocumentTemplates)?db.complianceDocumentTemplates:[]};
+  const baseApplyComplianceTemplates=applyFirebaseWorkspace;
+  applyFirebaseWorkspace=function(value){baseApplyComplianceTemplates(value);ensureTemplates()};
+  const templateNames=text=>[...new Set(String(text||'').split(/\r?\n/).map(value=>value.replace(/^\s*(?:[-*•]|\d+[.)])\s*/,'').trim()).filter(Boolean).map(value=>value.slice(0,180)))];
+  const baseConfigurationWithComplianceTemplates=configuration;
+  configuration=function(){
+    baseConfigurationWithComplianceTemplates.apply(this,arguments);
+    ensureTemplates();
+    if(document.getElementById('complianceDocumentTemplatesPanel'))return;
+    const anchor=document.getElementById('companySettingsPanel')||document.getElementById('userCompanyAccessPanel')||document.querySelector('#content .config-layout .panel');
+    if(!anchor)return;
+    const section=document.createElement('section');section.className='panel';section.id='complianceDocumentTemplatesPanel';
+    const names=db.complianceDocumentTemplates.map(item=>item.name||'').filter(Boolean).join('\n');
+    section.innerHTML='<div class="config-panel-title"><div><h3>Documents Compliance List</h3><p class="sub" style="margin:6px 0 0">Upload or enter one document name per line. These documents will appear on every project\'s Documents Compliance tab.</p></div></div><div class="config-form"><div class="group"><label for="complianceDocumentTemplateFile">Upload document list</label><input class="field" id="complianceDocumentTemplateFile" type="file" accept=".txt,.csv,text/plain,text/csv"><small class="sub">Use a TXT or CSV file with one document name on each line.</small></div><div class="group" style="margin-top:12px"><label for="complianceDocumentTemplateNames">Document names</label><textarea class="field" id="complianceDocumentTemplateNames" rows="7" placeholder="Building Permit&#10;Business Permit&#10;Safety Certificate">'+esc(names)+'</textarea></div><div class="toolbar" style="justify-content:flex-end;margin-top:12px"><button class="btn" id="saveComplianceDocumentTemplates" type="button">Save Document List</button></div></div>';
+    anchor.parentElement.insertBefore(section,anchor.nextSibling);
+    const textarea=section.querySelector('#complianceDocumentTemplateNames'),file=section.querySelector('#complianceDocumentTemplateFile');
+    file.onchange=()=>{const selected=file.files?.[0];if(!selected)return;const reader=new FileReader();reader.onload=()=>{textarea.value=String(reader.result||'');};reader.readAsText(selected)};
+    section.querySelector('#saveComplianceDocumentTemplates').onclick=()=>{const next=templateNames(textarea.value),old=new Map(db.complianceDocumentTemplates.map(item=>[String(item.name||'').trim().toLowerCase(),item]));db.complianceDocumentTemplates=next.map(name=>old.get(name.toLowerCase())||{id:'compliance-template-'+uid(),name});writeLog('Update','Documents Compliance List',next.length+' document names');save();notifySuccess('Documents compliance list saved')};
+  };
+  const templateRowsForProject=pid=>{
+    ensureTemplates();
+    const existing=(db.complianceDocuments||[]).filter(item=>item.project===pid),used=new Set(),rows=[];
+    db.complianceDocumentTemplates.forEach(template=>{const match=existing.find(item=>String(item.templateId||'')===String(template.id)||(!item.templateId&&String(item.documentName||'').trim().toLowerCase()===String(template.name||'').trim().toLowerCase()));if(match)used.add(match.id);rows.push({...match,id:match?.id||'',templateId:template.id,documentName:template.name,compliant:match?.compliant===true||match?.status==='Completed',complianceDate:match?.complianceDate||match?.date||'',remarks:match?.remarks||'',isTemplate:true})});
+    existing.filter(item=>!used.has(item.id)).forEach(item=>rows.push({...item,compliant:item.compliant===true||item.status==='Completed',complianceDate:item.complianceDate||item.date||'',isTemplate:false}));
+    return rows;
+  };
+  const saveComplianceRow=row=>{let record=row.id?(db.complianceDocuments||[]).find(item=>item.id===row.id):null;if(!record){record={id:uid(),project:projectId,templateId:row.templateId,documentName:row.documentName,createdAt:todayLocal()};db.complianceDocuments.push(record)}record.documentName=row.documentName;record.templateId=row.templateId||record.templateId;record.compliant=!!row.compliant;record.status=record.compliant?'Completed':'Not Started';record.complianceDate=row.complianceDate||'';record.date=record.complianceDate||record.date||'';record.remarks=row.remarks||'';writeLog('Update','Compliance Document',record.documentName);save();notifySuccess('Compliance document saved')};
+  const baseDetailWithTemplateDocuments=detail;
+  detail=function(){
+    baseDetailWithTemplateDocuments.apply(this,arguments);
+    if(tab!=='documents')return;
+    const records=document.getElementById('records');if(!records)return;
+    const rows=templateRowsForProject(projectId),completed=rows.filter(item=>item.compliant).length;
+    records.innerHTML='<div class="sub" style="margin-bottom:10px"><b>'+completed+'</b> of <b>'+rows.length+'</b> documents compliant</div>'+(rows.length?'<div class="compliance-documents-table"><table><thead><tr><th>Compliant</th><th>Document Name</th><th>Compliance Date</th><th>Remarks</th></tr></thead><tbody>'+rows.map(row=>'<tr data-compliance-row="'+esc(row.id||row.templateId)+'"><td><input type="checkbox" data-compliance-check '+(row.compliant?'checked':'')+' aria-label="Mark '+esc(row.documentName)+' compliant"></td><td>'+esc(row.documentName||'Unnamed document')+'</td><td><input class="field" data-compliance-date type="date" value="'+esc(row.complianceDate||'')+'"></td><td><input class="field" data-compliance-remarks value="'+esc(row.remarks||'')+'" placeholder="Optional remarks"></td></tr>').join('')+'</tbody></table></div>':'<div class="empty">No document names configured. Add a list in Configuration.</div>');
+    records.querySelectorAll('[data-compliance-row]').forEach(tr=>{const row=rows.find(item=>String(item.id||item.templateId)===String(tr.dataset.complianceRow));if(!row)return;const check=tr.querySelector('[data-compliance-check]'),date=tr.querySelector('[data-compliance-date]'),remarks=tr.querySelector('[data-compliance-remarks]');const commit=()=>{row.compliant=!!check.checked;row.complianceDate=date.value;row.remarks=remarks.value.trim();saveComplianceRow(row)};check.onchange=commit;date.onchange=commit;remarks.onchange=commit});
+    bindActions();
+  };
+  const complianceTemplateStyle=document.createElement('style');complianceTemplateStyle.textContent='.compliance-documents-table{overflow:auto;border:1px solid var(--line);border-radius:9px;background:var(--surface);color:var(--ink)}.compliance-documents-table table{width:100%;min-width:720px;margin:0;border:0;background:transparent;color:var(--ink)}.compliance-documents-table th{background:var(--surface-3);color:var(--muted);border-color:var(--line);font-weight:800}.compliance-documents-table td{background:var(--surface);color:var(--ink);border-color:var(--line);vertical-align:middle}.compliance-documents-table tbody tr:hover td{background:var(--surface-2)}.compliance-documents-table th:first-child,.compliance-documents-table td:first-child{width:90px;text-align:center}.compliance-documents-table input[type=checkbox]{width:17px;height:17px;accent-color:var(--blue);vertical-align:middle}.compliance-documents-table input.field{width:100%;background:var(--surface-2);color:var(--ink);border-color:var(--line);min-height:36px}.compliance-documents-table input[data-compliance-date]{min-width:145px}.compliance-documents-table input[data-compliance-remarks]{min-width:220px}body.dark-mode .compliance-documents-table{background:#202630!important;border-color:#46515f!important;color:#e3e8ee!important}body.dark-mode .compliance-documents-table table{background:#202630!important;color:#e3e8ee!important}body.dark-mode .compliance-documents-table th{background:#2c3541!important;color:#d4dbe4!important;border-color:#46515f!important}body.dark-mode .compliance-documents-table td{background:#202630!important;color:#e3e8ee!important;border-color:#46515f!important}body.dark-mode .compliance-documents-table tbody tr:hover td{background:#293340!important}body.dark-mode .compliance-documents-table input.field{background:#1a2029!important;color:#eef1f5!important;border-color:#46515f!important}body.dark-mode .compliance-documents-table input.field::placeholder{color:#aab5c1!important}@media(max-width:760px){.compliance-documents-table table{min-width:650px}.compliance-documents-table th,.compliance-documents-table td{padding:8px}.compliance-documents-table input[data-compliance-remarks]{min-width:180px}}';document.head.appendChild(complianceTemplateStyle);
+  if(loggedIn&&(page==='configuration'||(page==='detail'&&tab==='documents')))setTimeout(()=>render(),0);
+  });
+})();
+</script>
+
+<script>
+(function(){
+  function changeVisibleSopLabels(root){
+    if(!root)return;
+    const walker=document.createTreeWalker(root,NodeFilter.SHOW_TEXT);
+    const nodes=[];
+    while(walker.nextNode()){
+      const node=walker.currentNode,parent=node.parentElement;
+      if(parent&&!/^(SCRIPT|STYLE|TEXTAREA|INPUT)$/i.test(parent.tagName)&&/\bSOP\b/.test(node.nodeValue||''))nodes.push(node)
+    }
+    nodes.forEach(node=>{node.nodeValue=node.nodeValue.replace(/\bSOP\b/g,'Change')});
+    root.querySelectorAll?.('[title],[aria-label],[data-summary-tooltip]').forEach(element=>['title','aria-label','data-summary-tooltip'].forEach(attribute=>{if(element.hasAttribute(attribute))element.setAttribute(attribute,element.getAttribute(attribute).replace(/\bSOP\b/g,'Change'))}));
+  }
+  function install(){
+    changeVisibleSopLabels(document.body);
+    new MutationObserver(records=>records.forEach(record=>record.addedNodes.forEach(node=>{if(node.nodeType===Node.ELEMENT_NODE)changeVisibleSopLabels(node);else if(node.nodeType===Node.TEXT_NODE&&/\bSOP\b/.test(node.nodeValue||''))node.nodeValue=node.nodeValue.replace(/\bSOP\b/g,'Change')}))).observe(document.body,{childList:true,subtree:true});
+  }
+  if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',install,{once:true});else install();
+})();
 </script>
 
 <script>
@@ -491,8 +593,13 @@ function diagnosticQuery(key,kind,started,count=0){
   firestoreDiagnostics.queries[key]=entry;
   if(diagnosticsEnabled)console.debug('[Firestore]',kind,key,{durationMs:Math.round(duration),documents:count});
 }
+const firestoreWriteQueue=[];let firestoreWriteActive=false;
+function retryableFirestoreWrite(error){const code=String(error?.code||'').toLowerCase(),message=String(error?.message||'').toLowerCase();return !navigator.onLine||['unavailable','deadline-exceeded','aborted','resource-exhausted','network-request-failed'].some(value=>code.includes(value)||message.includes(value))||message.includes('network')||message.includes('offline')||message.includes('failed to fetch')}
+function waitForFirestoreOnline(){if(navigator.onLine)return Promise.resolve();return new Promise(resolve=>window.addEventListener('online',resolve,{once:true}))}
+async function drainFirestoreWriteQueue(){if(firestoreWriteActive)return;firestoreWriteActive=true;while(firestoreWriteQueue.length){const job=firestoreWriteQueue[0];try{await waitForFirestoreOnline();window.kindrichSaveQueued?.(firestoreWriteQueue.length);const result=await job.operation();firestoreWriteQueue.shift();job.resolve(result);window.kindrichSaveSuccess?.()}catch(error){if(retryableFirestoreWrite(error)&&job.attempt<8){job.attempt++;window.kindrichSaveQueued?.(firestoreWriteQueue.length);await new Promise(resolve=>setTimeout(resolve,Math.min(30000,750*Math.pow(2,job.attempt-1))));continue}firestoreWriteQueue.shift();job.reject(error);window.kindrichSaveFailure?.()}}firestoreWriteActive=false}
+function queuedFirestoreWrite(key,operation){return new Promise((resolve,reject)=>{firestoreWriteQueue.push({key,operation,resolve,reject,attempt:0});window.kindrichSaveQueued?.(firestoreWriteQueue.length);drainFirestoreWriteQueue()})}
 async function trackedRead(key,operation){const started=performance.now();window.kindrichLoadingStart?.('Loading data...');try{const result=await operation();diagnosticQuery(key,'read',started,result?.docs?.length||1);return result}catch(error){diagnosticQuery(key,'read',started);if(diagnosticsEnabled)console.warn('[Firestore] read failed',key,error);throw error}finally{window.kindrichLoadingEnd?.('read')}}
-async function trackedWrite(key,operation){const started=performance.now();window.kindrichLoadingStart?.('Saving data...');firestoreDiagnostics.writes++;const entry=firestoreDiagnostics.queries[key]||{readCalls:0,documentsRead:0,writeAttempts:0,failures:0,lastMs:0};entry.writeAttempts++;firestoreDiagnostics.queries[key]=entry;try{const result=await operation();entry.lastMs=Math.round(performance.now()-started);if(diagnosticsEnabled)console.debug('[Firestore] write',key,{durationMs:entry.lastMs});return result}catch(error){firestoreDiagnostics.writeFailures++;entry.failures++;if(diagnosticsEnabled)console.warn('[Firestore] write failed',key,error);throw error}finally{window.kindrichLoadingEnd?.('save')}}
+async function trackedWrite(key,operation){const started=performance.now();window.kindrichLoadingStart?.('Saving data...');firestoreDiagnostics.writes++;const entry=firestoreDiagnostics.queries[key]||{readCalls:0,documentsRead:0,writeAttempts:0,failures:0,lastMs:0};entry.writeAttempts++;firestoreDiagnostics.queries[key]=entry;try{const result=await queuedFirestoreWrite(key,operation);entry.lastMs=Math.round(performance.now()-started);if(diagnosticsEnabled)console.debug('[Firestore] write',key,{durationMs:entry.lastMs});return result}catch(error){firestoreDiagnostics.writeFailures++;entry.failures++;if(diagnosticsEnabled)console.warn('[Firestore] write failed',key,error);throw error}finally{window.kindrichLoadingEnd?.('save')}}
  function trackedSnapshot(key,reference,onNext,onError){firestoreDiagnostics.listeners++;const unsubscribe=onSnapshot(reference,snapshot=>{firestoreDiagnostics.listenerEvents++;const count=snapshot.size||(!snapshot.exists?0:1);diagnosticQuery(key,'read',performance.now(),count);if(diagnosticsEnabled)console.debug('[Firestore] listener event',key,{exists:snapshot.exists(),documents:count});onNext(snapshot)},onError);return ()=>{firestoreDiagnostics.listeners=Math.max(0,firestoreDiagnostics.listeners-1);unsubscribe()}}
 if(diagnosticsEnabled)window.getFirestoreDiagnostics=()=>JSON.parse(JSON.stringify({...firestoreDiagnostics,activeListeners:firestoreDiagnostics.listeners}));
 function backupJson(value){return JSON.stringify(value || {}, (key, item) => item && typeof item.toDate === "function" ? item.toDate().toISOString() : item, 2)}
@@ -544,7 +651,27 @@ function buildRealtimeChartData(workspace){
 }
 function scheduleRealtimeSummary(workspace){
   clearTimeout(realtimeSummaryTimer);
-  realtimeSummaryTimer=setTimeout(()=>{const source=workspace||db,summary={...buildRealtimeSummary(source),charts:buildRealtimeChartData(source)},fingerprint=JSON.stringify(summary);if(fingerprint===realtimeSummaryFingerprint)return;realtimeSummaryFingerprint=fingerprint;setDatabaseValue(realtimeSummaryRef,{...summary,updatedAt:Date.now()}).catch(error=>{if(diagnosticsEnabled)console.warn('[Realtime Database] summary write failed',error)})},500);
+  realtimeSummaryTimer=setTimeout(()=>{const source=workspace||db,summary={...buildRealtimeSummary(source),charts:buildRealtimeChartData(source)};enrichRealtimeProjectSummaries(summary,source);const fingerprint=JSON.stringify(summary);if(fingerprint===realtimeSummaryFingerprint)return;realtimeSummaryFingerprint=fingerprint;setDatabaseValue(realtimeSummaryRef,{...summary,updatedAt:Date.now()}).catch(error=>{if(diagnosticsEnabled)console.warn('[Realtime Database] summary write failed',error)})},500);
+}
+function enrichRealtimeProjectSummaries(summary,workspace){
+  const rows=key=>Array.isArray(workspace?.[key])?workspace[key]:[];
+  (workspace?.projects||[]).forEach(project=>{
+    const id=project?.id;if(!id)return;
+    const live=summary.projects[id]||{};
+    const conversions=rows('itemConversions').filter(record=>!record.deleted&&String(record.project??record.projectId??'')===String(id)&&record.conversionType==='cash');
+    const conversionGross=conversions.reduce((sum,record)=>sum+Math.max(0,num(record.conversionAmount)),0);
+    const conversionEntity=conversions.reduce((sum,record)=>sum+Math.max(0,num(record.entityAmount??record.conversionAmount)),0);
+    const purchaseCashout=rows('purchases').filter(record=>!record.deleted&&String(record.project??record.projectId??'')===String(id)&&/cashout/i.test(String(record.remarks||''))).reduce((sum,record)=>sum+purchaseAmount(record),0);
+    const cashout=conversionEntity||purchaseCashout;
+    const equipment=rows('heavyEquipment').filter(record=>!record.deleted&&String(record.project??record.projectId??'')===String(id)).reduce((sum,record)=>sum+num(record.amount),0);
+    const change=rows('sop').filter(record=>!record.deleted&&String(record.project??record.projectId??'')===String(id)).reduce((sum,record)=>sum+num(record.amount),0);
+    const boq=rows('items').filter(record=>!record.deleted&&String(record.project??record.projectId??'')===String(id)).reduce((sum,record)=>sum+itemPoQty(record)*itemPoMc(record),0);
+    live.cashout=cashout;live.equipment=equipment;live.sop=change;live.change=change;live.boq=boq;
+    live.totalProjectCosts=num(live.materials)+num(live.manpower)+num(live.other)+num(live.tax)+cashout;
+    live.balance=num(project.budget)-num(live.tax)-num(live.total)-purchaseCashout+conversionGross-conversionEntity;
+    summary.projects[id]=live;
+  });
+  return summary;
 }
 window.getRealtimeSummary=()=>window.realtimeSummary||null;
 onDatabaseValue(realtimeSummaryRef,snapshot=>{window.realtimeSummary=snapshot.exists()?snapshot.val():null;window.realtimeNavBadges=window.realtimeSummary?.notifications||null;window.realtimeStatus='live';window.refreshRealtimeSummary?.();window.refreshRealtimeNavBadges?.() },error=>{window.realtimeStatus='offline';window.refreshRealtimeNavBadges?.();window.refreshRealtimeSummary?.();if(diagnosticsEnabled)console.warn('[Realtime Database] summary listener failed',error)});
@@ -558,12 +685,23 @@ const originalExpenseEntriesForRealtime=expenseEntries;
 expenseEntries=function(){const live=window.realtimeSummary?.charts?.[company]?.records;if(Array.isArray(live))return live;return originalExpenseEntriesForRealtime()};
 scheduleRealtimeSummary(db);
 let applyingRemote = false;
-let saveTimer;
 let saveInFlight=false;
 let pendingWorkspace=null;
+let optimisticWorkspace=null;
+let optimisticWorkspaceKeys=[];
 let lastWorkspaceFingerprint = '';
 const lastWorkspaceFields = new Map();
 const lastDocumentFingerprints = {projects:new Map(),users:new Map(),logs:new Map()};
+const offlineWorkspaceDbPromise=(()=>new Promise(resolve=>{
+  if(!window.indexedDB){resolve(null);return}
+  const request=indexedDB.open('kindrich-offline-sync',1);
+  request.onupgradeneeded=()=>{if(!request.result.objectStoreNames.contains('pending'))request.result.createObjectStore('pending',{keyPath:'id'})};
+  request.onsuccess=()=>resolve(request.result);
+  request.onerror=()=>resolve(null);
+}))();
+async function persistOfflineWorkspace(workspace){const database=await offlineWorkspaceDbPromise;if(!database)return;return new Promise(resolve=>{try{const tx=database.transaction('pending','readwrite');tx.objectStore('pending').put({id:'workspace',workspace,updatedAt:Date.now()});tx.oncomplete=()=>resolve();tx.onerror=()=>resolve()}catch{resolve()}})}
+async function readOfflineWorkspace(){const database=await offlineWorkspaceDbPromise;if(!database)return null;return new Promise(resolve=>{try{const tx=database.transaction('pending','readonly'),request=tx.objectStore('pending').get('workspace');request.onsuccess=()=>resolve(request.result||null);request.onerror=()=>resolve(null)}catch{resolve(null)}})}
+async function clearOfflineWorkspace(){const database=await offlineWorkspaceDbPromise;if(!database)return;return new Promise(resolve=>{try{const tx=database.transaction('pending','readwrite');tx.objectStore('pending').delete('workspace');tx.oncomplete=()=>resolve();tx.onerror=()=>resolve()}catch{resolve()}})}
 window.getFirebaseSyncState=()=>({saveInFlight,hasPendingWorkspace:Boolean(pendingWorkspace),applyingRemote});
 function cleanWorkspace(workspace){
   const copy = JSON.parse(JSON.stringify(workspace || {}));
@@ -571,6 +709,14 @@ function cleanWorkspace(workspace){
   delete copy.activeUser;
   if(Array.isArray(copy.users))copy.users=copy.users.map(user=>{if(!user?.authUid)return user;let safe={...user};delete safe.password;return safe});
   return copy;
+}
+const projectDocumentCollections=new Set(['items','purchases','manpower','manpowerApprovals','expenses','canvassing','forwarded','vouchering','payed','deliveries','heavyEquipment','itemConversions','purchaseRequests','savedRfqs','warranties','sop','generatedExpenses','complianceDocuments','deleteRequests']);
+function projectReferenceValues(project){return [project?.id,project?.code,project?.name].map(value=>String(value??'').trim()).filter(Boolean)}
+function recordBelongsToProject(record,project){const refs=projectReferenceValues(project);return [record?.project,record?.projectId,record?.projectCode,record?.projectName].some(value=>refs.includes(String(value??'').trim()))}
+function workspaceMainValue(key,value,workspace){
+  if(!projectDocumentCollections.has(key)||!Array.isArray(value))return value;
+  const projects=Array.isArray(workspace?.projects)?workspace.projects:[];
+  return value.filter(record=>!projects.some(project=>recordBelongsToProject(record,project)));
 }
 function primeWorkspaceFields(workspace){
   lastWorkspaceFields.clear();
@@ -584,25 +730,17 @@ function documentFingerprint(value){
 }
 function projectBundle(workspace, project){
   const projectId = project.id;
-  return {
-    ...project,
-    items: (workspace.items || []).filter(x => x.project === projectId),
-    purchases: (workspace.purchases || []).filter(x => x.project === projectId),
-    manpower: (workspace.manpower || []).filter(x => x.project === projectId),
-    manpowerApprovals: (workspace.manpowerApprovals || []).filter(x => x.project === projectId),
-    expenses: (workspace.expenses || []).filter(x => x.project === projectId),
-    canvassing: (workspace.canvassing || []).filter(x => x.project === projectId),
-    forwarded: (workspace.forwarded || []).filter(x => x.project === projectId),
-    vouchering: (workspace.vouchering || []).filter(x => x.project === projectId),
-    payed: (workspace.payed || []).filter(x => x.project === projectId),
-    updatedAt: serverTimestamp()
-  };
+  const projectKeys=['items','purchases','manpower','manpowerApprovals','expenses','canvassing','forwarded','vouchering','payed','deliveries','heavyEquipment','itemConversions','purchaseRequests','savedRfqs','warranties','sop','generatedExpenses','complianceDocuments','deleteRequests'];
+  const bundle={...project};
+  projectKeys.forEach(key=>{bundle[key]=(workspace[key]||[]).filter(x=>recordBelongsToProject(x,project))});
+  bundle.updatedAt=serverTimestamp();
+  return bundle;
 }
-function saveProjectDocuments(workspace){
+function saveProjectDocuments(workspace,force=false){
   const projects = Array.isArray(workspace?.projects) ? workspace.projects : [];
   const writes=projects.filter(project => project.id).map(project => {
     const bundle = projectBundle(workspace, project), fingerprint = documentFingerprint(bundle);
-    if (lastDocumentFingerprints.projects.get(project.id) === fingerprint) return Promise.resolve();
+    if (!force&&lastDocumentFingerprints.projects.get(project.id) === fingerprint) return Promise.resolve();
     return trackedWrite('projects/'+project.id,()=>setDoc(doc(firestore, "projects", project.id), bundle, { merge: true })).then(()=>lastDocumentFingerprints.projects.set(project.id, fingerprint));
   });
   return Promise.all(writes);
@@ -641,37 +779,54 @@ window.saveWorkspaceToFirebase = workspace => {
   scheduleRealtimeSummary(workspace);
   if (applyingRemote) return;
   pendingWorkspace=cleanWorkspace(workspace);
-  clearTimeout(saveTimer);
-  saveTimer = setTimeout(flushWorkspaceSave, 700);
+  // Keep the newest local state visible while Firebase is offline or the
+  // write is waiting in the queue. A remote listener can otherwise replay an
+  // older snapshot and make a just-added record briefly disappear.
+  optimisticWorkspace=pendingWorkspace;
+  optimisticWorkspaceKeys=Object.keys(pendingWorkspace).filter(key=>key!=='updatedAt'&&key!=='activeUser');
+  window.kindrichOptimisticWorkspace=optimisticWorkspace;
+  window.kindrichOptimisticWorkspaceKeys=optimisticWorkspaceKeys;
+  persistOfflineWorkspace(pendingWorkspace).catch(()=>{});
+  clearTimeout(window.kindrichSaveTimer);
+  window.kindrichSaveTimer = setTimeout(flushWorkspaceSave, 700);
 };
 window.persistFirebaseWorkspaceNow = async workspace => {
   if (applyingRemote) return;
   pendingWorkspace=cleanWorkspace(workspace);
-  clearTimeout(saveTimer);
+  optimisticWorkspace=pendingWorkspace;optimisticWorkspaceKeys=Object.keys(pendingWorkspace).filter(key=>key!=='updatedAt'&&key!=='activeUser');window.kindrichOptimisticWorkspace=optimisticWorkspace;window.kindrichOptimisticWorkspaceKeys=optimisticWorkspaceKeys;
+  await persistOfflineWorkspace(pendingWorkspace);
+  clearTimeout(window.kindrichSaveTimer);
   await flushWorkspaceSave();
 };
 async function flushWorkspaceSave(){
   if(saveInFlight||!pendingWorkspace)return;
   const clean=pendingWorkspace;pendingWorkspace=null;
   const fingerprint=documentFingerprint(clean);
-  if(lastWorkspaceFingerprint===fingerprint){if(pendingWorkspace)saveTimer=setTimeout(flushWorkspaceSave,700);return}
+  if(lastWorkspaceFingerprint===fingerprint&&window.kindrichWorkspaceSplitReady===true){if(pendingWorkspace)window.kindrichSaveTimer=setTimeout(flushWorkspaceSave,700);return}
   const keys=[...new Set([...Object.keys(clean),...lastWorkspaceFields.keys()])];
-  const changedKeys=keys.filter(key=>documentFingerprint(clean[key])!==lastWorkspaceFields.get(key));
-  if(!changedKeys.length){lastWorkspaceFingerprint=fingerprint;if(pendingWorkspace)saveTimer=setTimeout(flushWorkspaceSave,700);return}
+  const changedKeys=keys.filter(key=>documentFingerprint(clean[key])!==lastWorkspaceFields.get(key)||projectDocumentCollections.has(key));
+  if(!changedKeys.length){lastWorkspaceFingerprint=fingerprint;if(pendingWorkspace)window.kindrichSaveTimer=setTimeout(flushWorkspaceSave,700);return}
   saveInFlight=true;
   try{
-    const changed=Object.fromEntries(changedKeys.map(key=>[key,clean[key]]));
+    const changed=Object.fromEntries(changedKeys.map(key=>[key,workspaceMainValue(key,clean[key],clean)]));
+    changed.__projectCollectionsSplit=true;
     await Promise.all([
       trackedWrite('workspaces/main',()=>setDoc(workspaceRef,{...changed,updatedAt:serverTimestamp()},{merge:true})),
       saveProjectDocuments(clean),saveUserDocuments(clean),saveLogDocuments(clean)
     ]);
     changedKeys.forEach(key=>lastWorkspaceFields.set(key,documentFingerprint(clean[key])));
     lastWorkspaceFingerprint=fingerprint;
+    window.kindrichWorkspaceSplitReady=true;
+    await clearOfflineWorkspace();
   }catch(err){pendingWorkspace=clean;console.warn("Workspace save failed",err)}finally{
     saveInFlight=false;
-    if(pendingWorkspace){clearTimeout(saveTimer);saveTimer=setTimeout(flushWorkspaceSave,700)}
+    if(pendingWorkspace){clearTimeout(window.kindrichSaveTimer);window.kindrichSaveTimer=setTimeout(flushWorkspaceSave,700)}
   }
 }
+async function resumeOfflineWorkspaceSave(){const queued=await readOfflineWorkspace();if(!queued?.workspace||pendingWorkspace||applyingRemote)return;pendingWorkspace=cleanWorkspace(queued.workspace);optimisticWorkspace=pendingWorkspace;optimisticWorkspaceKeys=Object.keys(pendingWorkspace).filter(key=>key!=='updatedAt'&&key!=='activeUser');window.kindrichOptimisticWorkspace=optimisticWorkspace;window.kindrichOptimisticWorkspaceKeys=optimisticWorkspaceKeys;window.kindrichSaveQueued?.(1);await flushWorkspaceSave()}
+window.resumeOfflineWorkspaceSave=resumeOfflineWorkspaceSave;
+window.addEventListener('online',()=>setTimeout(()=>resumeOfflineWorkspaceSave().catch(()=>{}),250));
+setTimeout(()=>resumeOfflineWorkspaceSave().catch(()=>{}),1200);
 window.saveCategoryToFirebase = () => {
   if (window.getWorkspaceData) window.saveWorkspaceToFirebase(window.getWorkspaceData());
 };
@@ -680,32 +835,59 @@ window.saveRolesToFirebase = roles => {
   const payload=JSON.parse(JSON.stringify(roles));
   return trackedWrite('workspaces/main:roles',()=>setDoc(workspaceRef,{roles:payload,updatedAt:serverTimestamp()},{merge:true}));
 };
-let projectDocumentRows=[];
-function mergeProjectDocuments(workspace){let nested=['items','purchases','manpower','manpowerApprovals','expenses','canvassing','forwarded','vouchering','payed'],rows=projectDocumentRows.map(x=>({id:x.id,data:x.data||{}}));if(!rows.length)return workspace;let projectRows=rows.map(({id,data})=>{let {items,purchases,manpower,manpowerApprovals,expenses,canvassing,forwarded,vouchering,payed,...project}=data;return {...project,id:project.id||id}}),merge=(current,incoming)=>{let result=Array.isArray(current)?[...current]:[],byId=new Map(result.map((x,i)=>[x?.id,i]));incoming.forEach(x=>{if(!x)return;let index=x.id&&byId.get(x.id);if(index===undefined){result.push(x);if(x.id)byId.set(x.id,result.length-1);return}let existing=result[index];Object.keys(x).forEach(key=>{if((existing[key]===undefined||existing[key]===null||existing[key]==='')&&x[key]!==undefined&&x[key]!==null&&x[key]!=='')existing[key]=x[key]})});return result};workspace.projects=merge(workspace.projects,projectRows);nested.forEach(key=>{let incoming=rows.flatMap(({id,data})=>{let projectKey=data.id||id;return Array.isArray(data[key])?data[key].map(record=>({...record,project:record.project||record.projectId||projectKey})):[]});workspace[key]=merge(workspace[key],incoming)});return workspace}
+let projectDocumentRows=[],projectDocumentsListenerStarted=false,projectDocumentsLoaded=false,latestWorkspaceSnapshot=null,projectDocumentsReadyResolve=()=>{};
+const projectDocumentsReady=new Promise(resolve=>{projectDocumentsReadyResolve=resolve});
+function mergeProjectDocuments(workspace){let nested=['items','purchases','manpower','manpowerApprovals','expenses','canvassing','forwarded','vouchering','payed','deliveries','heavyEquipment','itemConversions','purchaseRequests','savedRfqs','warranties','sop','generatedExpenses','complianceDocuments','deleteRequests'],rows=projectDocumentRows.map(x=>({id:x.id,data:x.data||{}}));if(!rows.length)return workspace;let projectRows=rows.map(({id,data})=>{let project={...data};nested.forEach(key=>delete project[key]);return {...project,id:project.id||id}}),merge=(current,incoming)=>{let result=Array.isArray(current)?[...current]:[],byId=new Map(result.map((x,i)=>[x?.id,i]));incoming.forEach(x=>{if(!x)return;let index=x.id&&byId.get(x.id);if(index===undefined){result.push(x);if(x.id)byId.set(x.id,result.length-1);return}let existing=result[index];Object.keys(x).forEach(key=>{if((existing[key]===undefined||existing[key]===null||existing[key]==='')&&x[key]!==undefined&&x[key]!==null&&x[key]!=='')existing[key]=x[key]})});return result};workspace.projects=merge(workspace.projects,projectRows);nested.forEach(key=>{let incoming=rows.flatMap(({id,data})=>{let projectKey=data.id||id;return Array.isArray(data[key])?data[key].map(record=>({...record,project:record.project||record.projectId||projectKey})):[]});workspace[key]=merge(workspace[key],incoming)});return workspace}
 function primeDocumentFingerprints(workspace){
   (workspace.projects||[]).forEach(item=>lastDocumentFingerprints.projects.set(item.id,documentFingerprint(projectBundle(workspace,item))));
   const roles=workspace.roles||[];
    (workspace.users||[]).forEach(item=>{const role=roles.find(x=>x.id===item.role)||{},safe={...item};if(safe.authUid)delete safe.password;lastDocumentFingerprints.users.set(item.id,documentFingerprint({...safe,roleName:role.name||'',roleAccess:{nav:role.nav||[],tabs:role.tabs||[]}}))});
   (workspace.logs||[]).forEach(item=>lastDocumentFingerprints.logs.set(item.id,documentFingerprint(item)));
 }
+async function migrateCurrentProjectsToCollection(workspace){
+  const migrationKey='kindrich-projects-collection-migration-v1';
+  if(localStorage.getItem(migrationKey)==='complete')return;
+  const projects=Array.isArray(workspace?.projects)?workspace.projects.filter(project=>project?.id):[];
+  if(!projects.length)return;
+  try{
+    // Write the migration sequentially. Enqueuing every project at once makes a
+    // refresh show hundreds of queued saves and creates unnecessary pressure on
+    // the browser/network, while still preserving every project document.
+    for(const project of projects){
+      const bundle=projectBundle(workspace,project),fingerprint=documentFingerprint(bundle);
+      if(lastDocumentFingerprints.projects.get(project.id)===fingerprint)continue;
+      await trackedWrite('projects/'+project.id,()=>setDoc(doc(firestore,'projects',project.id),bundle,{merge:true}));
+      lastDocumentFingerprints.projects.set(project.id,fingerprint);
+    }
+    localStorage.setItem(migrationKey,'complete');
+  }catch(error){console.warn('Project collection migration failed',error)}
+}
 let initialWorkspaceEvent=true;
 function restoreBrowserLogin(workspace){let storedUser=localStorage.getItem(browserLoginKey),account=storedUser&&(workspace.users||[]).find(x=>x.id===storedUser);if(account){workspace.activeUser=account.id;loggedIn=true;sessionStorage.setItem('kindrich_logged_in','1')}else if(storedUser){localStorage.removeItem(browserLoginKey);loggedIn=false;sessionStorage.removeItem('kindrich_logged_in')}}
-async function applyWorkspaceSnapshot(snap){
+async function applyWorkspaceSnapshot(snap,forceRender=false){
   if(!snap.exists()){
     window.firebaseWorkspaceReady=true;
     if(!loggedIn)render();
     return;
   }
+  latestWorkspaceSnapshot=snap;
   let workspace=snap.data();
-  const hasProjects=Array.isArray(workspace.projects)&&workspace.projects.length>0;
-  const hasEmbeddedRecords=['items','purchases','manpower','expenses','canvassing','vouchering','payed'].every(key=>Array.isArray(workspace[key]));
-  if(initialWorkspaceEvent&&(!hasProjects||!hasEmbeddedRecords)){
+  if(projectDocumentsListenerStarted&&!projectDocumentsLoaded)await projectDocumentsReady;
+  window.kindrichWorkspaceSplitReady=workspace.__projectCollectionsSplit===true;
+  if(!projectDocumentsListenerStarted&&(!projectDocumentsLoaded||initialWorkspaceEvent)){
     try{
       const projectSnapshot=await trackedRead('projects:fallback',()=>getDocs(collection(firestore,"projects")));
       projectDocumentRows=projectSnapshot.docs.map(item=>({id:item.id,data:item.data()}));
     }catch(error){console.warn('Project fallback load failed',error)}
   }
-  const merged=cleanWorkspace(mergeProjectDocuments(workspace));
+  let merged=cleanWorkspace(mergeProjectDocuments(workspace));
+  const optimistic=window.kindrichOptimisticWorkspace,optimisticKeys=Array.isArray(window.kindrichOptimisticWorkspaceKeys)?window.kindrichOptimisticWorkspaceKeys:[];
+  if(optimistic){
+    const confirmed=optimisticKeys.length&&optimisticKeys.every(key=>documentFingerprint(merged[key])===documentFingerprint(optimistic[key]));
+    if(!confirmed)optimisticKeys.forEach(key=>{if(Object.prototype.hasOwnProperty.call(optimistic,key))merged[key]=optimistic[key]});
+    if(confirmed&&!snap.metadata?.hasPendingWrites){optimisticWorkspace=null;optimisticWorkspaceKeys=[];window.kindrichOptimisticWorkspace=null;window.kindrichOptimisticWorkspaceKeys=[]}
+  }
+  if(initialWorkspaceEvent)await migrateCurrentProjectsToCollection(merged);
   applyFirebaseAdsSetting(merged);
   restoreBrowserLogin(merged);
   primeDocumentFingerprints(merged);
@@ -713,7 +895,7 @@ async function applyWorkspaceSnapshot(snap){
    primeWorkspaceFields(merged);
   applyingRemote=true;
   try{if(window.applyFirebaseWorkspace)window.applyFirebaseWorkspace(merged)}finally{applyingRemote=false}
-  const shouldRender=initialWorkspaceEvent||window.firebaseWorkspaceReady===false;
+  const shouldRender=initialWorkspaceEvent||window.firebaseWorkspaceReady===false||forceRender;
   initialWorkspaceEvent=false;
   if(shouldRender){window.firebaseWorkspaceReady=true;render()}
 }
@@ -722,6 +904,13 @@ function startFirestoreListeners(){
   if(firestoreListenersStarted)return;
   firestoreListenersStarted=true;
   let initialWorkspaceLoading=true;
+  projectDocumentsListenerStarted=true;
+  trackedSnapshot('projects:all',collection(firestore,'projects'),snapshot=>{
+    projectDocumentRows=snapshot.docs.map(item=>({id:item.id,data:item.data()}));
+    projectDocumentsLoaded=true;
+    projectDocumentsReadyResolve();
+    if(latestWorkspaceSnapshot&&!initialWorkspaceEvent)applyWorkspaceSnapshot(latestWorkspaceSnapshot,true).catch(error=>console.warn('Project data merge failed',error));
+  },error=>{projectDocumentsListenerStarted=false;projectDocumentsReadyResolve();console.warn('Project documents listener failed',error)});
   window.kindrichLoadingStart?.('Loading workspace...');
   trackedSnapshot('workspace:main',workspaceRef,snap=>{applyWorkspaceSnapshot(snap).catch(error=>{console.warn('Workspace sync failed',error);window.firebaseWorkspaceReady=true;if(!loggedIn)render()}).finally(()=>{if(initialWorkspaceLoading){initialWorkspaceLoading=false;window.kindrichLoadingEnd?.()}})},err=>{console.warn('Workspace listener failed',err);window.firebaseWorkspaceReady=true;if(!loggedIn)render();if(initialWorkspaceLoading){initialWorkspaceLoading=false;window.kindrichLoadingEnd?.()}});
   window.plannerEvents=[];
@@ -799,7 +988,11 @@ document.head.insertAdjacentHTML('beforeend','<style>.records-panel #voucherFund
   const baseExpenseRecordTable=recordTable;
   recordTable=function(rs){
     if(tab!=='expenses')return baseExpenseRecordTable(rs);
-    return table(['Date','Voucher No.','Category','Description','Amount','Remarks','Actions'],rs.map(x=>[
+    const sorted=(Array.isArray(rs)?rs:[]).map((record,index)=>({record,index})).sort((a,b)=>{
+      const aAdded=String(a.record.dateAdded||a.record.createdAt||''),bAdded=String(b.record.dateAdded||b.record.createdAt||'');
+      return bAdded.localeCompare(aAdded)||String(b.record.date||'').localeCompare(String(a.record.date||''))||b.index-a.index;
+    }).map(entry=>entry.record);
+    return table(['Date','Voucher No.','Category','Description','Amount','Remarks','Actions'],sorted.map(x=>[
       esc(x.date),esc(x.voucherNo||''),esc(x.category),esc(x.description),
       `<b class="negative">${money(x.amount)}</b>`,esc(x.remarks),buttons('expenses',x.id)
     ]));
@@ -1429,6 +1622,7 @@ body.dark-mode .kindrich-chart-card p,body.dark-mode .kindrich-chart-empty,body.
   window.setFirebaseSyncStatus=kindrichSyncSetStatus;kindrichInitSyncStatus();
   const kindrichWrapSyncHooks=()=>{const save=window.saveWorkspaceToFirebase;if(save&&!save.__kindrichSyncWrapped){const wrapped=workspace=>{kindrichSyncSetStatus('saving','Saving...');return save(workspace)};wrapped.__kindrichSyncWrapped=true;window.saveWorkspaceToFirebase=wrapped}const apply=window.applyFirebaseWorkspace;if(apply&&!apply.__kindrichSyncWrapped){const wrapped=value=>{const result=apply(value);kindrichSyncSetStatus('synced','Synced');return result};wrapped.__kindrichSyncWrapped=true;window.applyFirebaseWorkspace=wrapped}};
   kindrichWrapSyncHooks();window.addEventListener('load',kindrichWrapSyncHooks,{once:true});window.addEventListener('online',()=>kindrichSyncSetStatus('connecting','Reconnecting...'));window.addEventListener('offline',()=>kindrichSyncSetStatus('offline','Offline'));
+  document.addEventListener('click',event=>{const indicator=event.target.closest?.('#kindrichSaveIndicator');if(indicator?.classList.contains('error'))window.resumeOfflineWorkspaceSave?.().catch(()=>{})});
   window.isKindrichAdmin=()=>{try{const role=String(currentRole()?.name||'').toLowerCase().replace(/[\s_-]/g,'');return role==='admin'||role==='superadmin'}catch{return false}};
   const kindrichWrapBackupDownload=()=>{const original=window.downloadFirebaseBackup;if(!original||original.__kindrichAdminGuard)return;if(typeof original!=='function')return;const guarded=async function(...args){if(!window.isKindrichAdmin())throw new Error('Only an Admin can download a Firebase backup; Superadmin access is also allowed.');return original(...args)};guarded.__kindrichAdminGuard=true;window.downloadFirebaseBackup=guarded};
   kindrichWrapBackupDownload();window.addEventListener('load',kindrichWrapBackupDownload,{once:true});
@@ -1905,7 +2099,7 @@ body.dark-mode .actual-profit-card strong.negative{color:#ff9aaa!important}
   const basePerformDeleteHeavy=performDelete;
   performDelete=function(type,id){let result=basePerformDeleteHeavy(type,id);if(result&&type==='project')db.heavyEquipment=(db.heavyEquipment||[]).filter(item=>item.project!==id);return result};
   const baseDetailWithHeavyEquipment=detail;
-  detail=function(){baseDetailWithHeavyEquipment();if(tab!=='heavyEquipment')return;document.getElementById('addRow')?.remove();let rows=linked('heavyEquipment',projectId),bar=document.getElementById('expandTable')?.parentElement,records=document.getElementById('records');if(bar&&!document.getElementById('addHeavyEquipment')){bar.insertAdjacentHTML('afterbegin','<button class="btn" id="addHeavyEquipment" type="button">+ Add Heavy Equipment</button>');document.getElementById('addHeavyEquipment').onclick=()=>openForm('heavyEquipment')}if(records)records.innerHTML=table(['No.','Date','Voucher No.','Category','Equipment Description','Amount','Remarks','Actions'],rows.map((item,index)=>[index+1,esc(item.date||''),esc(item.voucherNo||''),esc(item.category||''),esc(item.description||''),`<b class="negative">${money(item.amount)}</b>`,esc(item.remarks||''),buttons('heavyEquipment',item.id)]));bindActions()};
+  detail=function(){baseDetailWithHeavyEquipment();if(tab!=='heavyEquipment')return;document.getElementById('addRow')?.remove();let rows=linked('heavyEquipment',projectId).map((record,index)=>({record,index})).sort((a,b)=>String(b.record.dateAdded||b.record.createdAt||'').localeCompare(String(a.record.dateAdded||a.record.createdAt||''))||String(b.record.date||'').localeCompare(String(a.record.date||''))||b.index-a.index).map(entry=>entry.record),bar=document.getElementById('expandTable')?.parentElement,records=document.getElementById('records');if(bar&&!document.getElementById('addHeavyEquipment')){bar.insertAdjacentHTML('afterbegin','<button class="btn" id="addHeavyEquipment" type="button">+ Add Heavy Equipment</button>');document.getElementById('addHeavyEquipment').onclick=()=>openForm('heavyEquipment')}if(records)records.innerHTML=table(['No.','Date','Voucher No.','Category','Equipment Description','Amount','Remarks','Actions'],rows.map((item,index)=>[index+1,esc(item.date||''),esc(item.voucherNo||''),esc(item.category||''),esc(item.description||''),`<b class="negative">${money(item.amount)}</b>`,esc(item.remarks||''),buttons('heavyEquipment',item.id)]));bindActions()};
 })();
 </script>
 <script>
@@ -1954,7 +2148,7 @@ body.dark-mode .actual-profit-card strong.negative{color:#ff9aaa!important}
     const p=project(),summary=document.querySelector('.detail-summary');
     if(!p||!summary)return;
     document.querySelectorAll('.project-summary-row').forEach(row=>{let projectSummary=row.querySelector(':scope > .project-summary');if(projectSummary)row.before(projectSummary);row.remove()});
-    document.querySelectorAll('.kindrich-monitor-row,.kindrich-retention-summary').forEach(node=>node.remove());
+    document.querySelectorAll('.kindrich-monitor-row,.kindrich-retention-summary,.project-compliance-inline').forEach(node=>node.remove());
     const rows=(db.complianceDocuments||[]).filter(item=>item.project===p.id);
     document.querySelector('[data-kindrich-compliance-summary]')?.remove();
     const counts=Object.fromEntries(complianceStatuses.map(status=>[status,0]));
@@ -1962,25 +2156,27 @@ body.dark-mode .actual-profit-card strong.negative{color:#ff9aaa!important}
     const total=rows.length;
     const documentPercent=item=>{if(String(item.status||'')==='Completed')return 100;let start=new Date(String(item.createdAt||todayLocal())+'T00:00:00'),due=new Date(String(item.dueDate||'')+'T00:00:00');if(isNaN(start)||isNaN(due)||due<=start)return 0;return Math.max(0,Math.min(99,Math.round((Date.now()-start.getTime())/(due.getTime()-start.getTime())*100)))};
     const statusClass=item=>String(item.status||'Not Started').toLowerCase().replace(/[^a-z]+/g,'-');
-    const section=document.createElement('section');
-    section.className='panel kindrich-compliance-summary';
-    section.dataset.kindrichComplianceSummary='';
-    section.innerHTML=`<div class="kindrich-compliance-heading"><h3>Documents Compliance</h3></div>${total?`<div class="kindrich-compliance-documents">${rows.map(item=>`<div class="kindrich-compliance-document"><span class="kindrich-compliance-dot status-${statusClass(item)}" title="${esc(item.status||'Not Started')}" aria-label="${esc(item.status||'Not Started')}"></span><span class="kindrich-compliance-document-name">${esc(item.documentName||'Unnamed document')}</span><b>${documentPercent(item)}%</b></div>`).join('')}</div>`:'<div class="sub">No compliance documents added yet.</div>'}`;
+    const projectSummary=summary.querySelector('.project-summary');
+    if(!projectSummary)return;
+    let summaryRow=summary.querySelector(':scope > .project-summary-row');
+    if(!summaryRow){summaryRow=document.createElement('div');summaryRow.className='project-summary-row';projectSummary.before(summaryRow);summaryRow.append(projectSummary)}
+    const checkedRows=rows.filter(item=>item.compliant===true||String(item.status||'')==='Completed');
+    const complianceInline=document.createElement('div');
+    complianceInline.className='project-compliance-inline';
+    complianceInline.innerHTML=`<strong>Documents Compliance</strong><span class="project-compliance-list">${checkedRows.length?checkedRows.map(item=>`<span class="project-compliance-chip"><i class="bi bi-check-circle-fill" aria-hidden="true"></i>${esc(item.documentName||'Unnamed document')}</span>`).join(''):'<span class="project-compliance-empty">No checked documents</span>'}</span>`;
+    summaryRow.append(complianceInline);
     const retention=document.createElement('section');
     retention.className='panel kindrich-retention-summary';
     const due=String(p.retentionDueDate||''),startDate=new Date(String(p.start||todayLocal())+'T00:00:00'),dueDate=new Date(due+'T00:00:00');
     const retentionPercent=due&&!isNaN(startDate)&&!isNaN(dueDate)&&dueDate>startDate?Math.max(0,Math.min(100,Math.round((Date.now()-startDate.getTime())/(dueDate.getTime()-startDate.getTime())*100))):due?100:0;
     const daysRemaining=due&&!isNaN(dueDate)?Math.max(0,Math.ceil((dueDate.getTime()-Date.now())/86400000)):0;
     retention.innerHTML=`<h3>Retention Collection</h3><div class="sub">Retention Amount: <b>${money(projectRetentionAmount(p))}</b>${due?' · Due '+esc(due):' · Collection date not set'}</div><div class="kindrich-retention-progress"><span><i style="width:${retentionPercent}%"></i></span><b>${due?daysRemaining+' days left':'—'}</b></div>`;
-    const monitorRow=document.createElement('div');
-    monitorRow.className='kindrich-monitor-row';
-    monitorRow.append(section,retention);
-    summary.insertAdjacentElement('afterend',monitorRow);
+    summaryRow.append(retention);
   }
   const baseDetailWithComplianceSummary=detail;
   detail=function(){baseDetailWithComplianceSummary();requestAnimationFrame(complianceSummary)};
   const complianceSummaryStyle=document.createElement('style');
-  complianceSummaryStyle.textContent='.kindrich-compliance-summary{margin-top:10px;padding:10px 12px}.kindrich-compliance-heading{margin-bottom:7px}.kindrich-compliance-heading h3{margin:0;font-size:13px}.kindrich-compliance-documents{display:flex;flex-direction:column;gap:5px}.kindrich-compliance-document{display:grid;grid-template-columns:8px minmax(0,1fr) auto;align-items:center;gap:7px;min-height:20px;font-size:11px}.kindrich-compliance-dot{width:7px;height:7px;border-radius:50%;background:#94a3b8}.kindrich-compliance-document-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--ink)}.kindrich-compliance-document>b{font-size:11px;color:var(--blue)}.kindrich-compliance-dot.status-completed{background:#19c58a}.kindrich-compliance-dot.status-approved{background:#25b8f2}.kindrich-compliance-dot.status-ongoing,.kindrich-compliance-dot.status-submitted,.kindrich-compliance-dot.status-under-review{background:#f0b429}.kindrich-compliance-dot.status-rejected,.kindrich-compliance-dot.status-expired{background:#ff637b}';
+  complianceSummaryStyle.textContent='.project-compliance-inline{min-width:0;padding:10px 12px;border:1px solid var(--line);border-radius:9px;background:var(--surface);color:var(--ink)}.project-compliance-inline>strong{display:block;margin-bottom:7px;font-size:13px}.project-compliance-list{display:flex;flex-wrap:wrap;gap:5px}.project-compliance-chip{display:inline-flex;align-items:center;gap:4px;max-width:100%;padding:4px 7px;border-radius:999px;background:var(--surface-2);color:var(--ink);font-size:11px;line-height:1.25}.project-compliance-chip i{color:#19a974}.project-compliance-empty{color:var(--muted);font-size:11px}body.dark-mode .project-compliance-inline{background:#202630;border-color:#46515f;color:#e3e8ee}body.dark-mode .project-compliance-chip{background:#2c3541;color:#e3e8ee}';
   document.head.appendChild(complianceSummaryStyle);
   const retentionStyle=document.createElement('style');
   retentionStyle.textContent='.kindrich-monitor-row{display:grid;grid-template-columns:minmax(0,1.5fr) minmax(220px,1fr);gap:10px;margin-top:10px}.kindrich-monitor-row>.panel{margin:0}.kindrich-retention-summary{padding:10px 12px}.kindrich-retention-summary h3{margin:0 0 5px;font-size:13px}.kindrich-retention-progress{display:flex;align-items:center;gap:8px;margin-top:10px}.kindrich-retention-progress span{height:7px;flex:1;background:#e6edf4;border-radius:8px;overflow:hidden}.kindrich-retention-progress i{display:block;height:100%;background:#f0b429;border-radius:8px}.kindrich-retention-progress b{font-size:11px;color:#f0b429;min-width:32px;text-align:right}@media(max-width:760px){.kindrich-monitor-row{grid-template-columns:1fr}}body.dark-mode .kindrich-retention-progress span{background:#293a61}';
@@ -2108,7 +2304,7 @@ body.dark-mode .actual-profit-card strong.negative{color:#ff9aaa!important}
   function openPurchaseBatchForm(){
     formType='purchasesBatch';editing=null;$('form').dataset.formType='purchasesBatch';$('form').querySelector('[type=submit]').style.display='';$('form').querySelector('[type=submit]').innerHTML='<i class="bi bi-check2"></i> Save Records';$('modal').querySelector('.dialog').classList.add('wide-dialog');$('modalTitle').textContent='Add Purchase Records';$('fields').innerHTML=`<div class="group"><label>Purchase Date</label><input class="field" type="date" name="purchaseDate" value="${todayLocal()}" required></div><div class="group wide"><label>Purchase Items</label><div class="purchase-batch-lines" data-purchase-lines>${purchaseBatchLine()}</div><button class="btn secondary" type="button" data-add-purchase-line><i class="bi bi-plus-lg"></i> Add Item</button></div>`;$('modal').classList.add('show');bindPurchaseBatchLines();}
   openForm=function(type,id){if(type==='purchases'&&!id){openPurchaseBatchForm();return}$('form').removeAttribute('data-form-type');$('modal').querySelector('.dialog').classList.remove('purchase-edit-dialog');baseOpenFormWithPurchaseBatch(type,id);if(type==='purchases'&&id){$('modal').querySelector('.dialog').classList.add('purchase-edit-dialog');let cost=document.querySelector('#fields [name="unitCost"]'),record=(db.purchases||[]).find(row=>row.id===id);if(cost){cost.type='text';cost.inputMode='decimal';cost.dataset.preciseMoney='';cost.value=preciseMoneyInputValue(record?.unitCost??cost.value);bindPreciseMoneyInputs(document.getElementById('fields'))}}};
-  window.flushWorkspaceToFirebase=async()=>{clearTimeout(saveTimer);while(saveInFlight)await new Promise(resolve=>setTimeout(resolve,50));await flushWorkspaceSave();while(saveInFlight)await new Promise(resolve=>setTimeout(resolve,50));};
+  window.flushWorkspaceToFirebase=async()=>{clearTimeout(window.kindrichSaveTimer);while(saveInFlight)await new Promise(resolve=>setTimeout(resolve,50));await flushWorkspaceSave();while(saveInFlight)await new Promise(resolve=>setTimeout(resolve,50));};
   document.addEventListener('submit',async event=>{
     const form=event.target;if(form?.dataset.formType!=='purchasesBatch')return;event.preventDefault();event.stopImmediatePropagation();
     const rows=[...form.querySelectorAll('[data-purchase-line]')],date=form.querySelector('[name="purchaseDate"]')?.value||todayLocal(),items=purchaseBatchItems();
@@ -2444,7 +2640,7 @@ body.dark-mode .actual-profit-card strong.negative{color:#ff9aaa!important}
       const projectSummary=document.querySelector('.project-summary'),retention=document.querySelector('.kindrich-retention-summary');
       if(!projectSummary||!retention)return;
       const root=projectSummary.parentElement;
-      let row=root.querySelector(':scope > .project-summary-row');
+      let row=root.classList.contains('project-summary-row')?root:root.querySelector(':scope > .project-summary-row');
       if(!row){row=document.createElement('div');row.className='project-summary-row';projectSummary.before(row);row.append(projectSummary)}
       row.append(retention);
       const monitor=retention.closest('.kindrich-monitor-row');
@@ -2452,7 +2648,7 @@ body.dark-mode .actual-profit-card strong.negative{color:#ff9aaa!important}
     });
   };
   const style=document.createElement('style');
-  style.textContent='.project-summary-row{display:grid;grid-template-columns:minmax(0,1fr) minmax(165px,220px);gap:10px;align-items:stretch;margin-bottom:10px}.project-summary-row>.project-summary{margin-bottom:0}.project-summary-row>.kindrich-retention-summary{width:auto;max-width:none;margin:0;align-self:stretch}.kindrich-monitor-row.documents-only{display:block}.kindrich-monitor-row.documents-only>.kindrich-compliance-summary{margin-top:10px}@media(max-width:760px){.project-summary-row{grid-template-columns:1fr}.project-summary-row>.kindrich-retention-summary{width:100%}}';
+  style.textContent='.project-summary-row{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr) minmax(165px,220px);gap:10px;align-items:stretch;margin-bottom:10px}.project-summary-row>.project-summary{margin-bottom:0}.project-summary-row>.kindrich-retention-summary{width:auto;max-width:none;margin:0;align-self:stretch}.kindrich-monitor-row.documents-only{display:block}.kindrich-monitor-row.documents-only>.kindrich-compliance-summary{margin-top:10px}@media(max-width:900px){.project-summary-row{grid-template-columns:minmax(0,1fr) minmax(165px,220px)}.project-summary-row>.project-compliance-inline{grid-column:1/-1;grid-row:2}}@media(max-width:760px){.project-summary-row{grid-template-columns:1fr}.project-summary-row>.project-compliance-inline{grid-column:auto;grid-row:auto}.project-summary-row>.kindrich-retention-summary{width:100%}}';
   document.head.appendChild(style);
 })();
 </script>
@@ -2678,7 +2874,7 @@ body.dark-mode .scroll table:has(th.item-col) td:nth-child(10) .pill.over{backgr
   recordTable=function(rows){
     if(tab==='items'){
       const consumerGoods=String(project()?.company||'').trim().toLowerCase()==='kindrich consumer goods trading';
-      return table(consumerGoods?['Item / Material','Qty','Qty Delivered','Unit Cost','Unit','Total Cost','Actual Qty Purchase','Amount Purchase','Remaining/Difference','Amount Difference','Status','Remarks','Actions']:['Item / Material','Qty','Unit Cost','Unit','Total Cost','Actual Qty Purchase','Amount Purchase','Remaining/Difference','Amount Difference','Status','Remarks','Actions'],itemRecordRows(rows));
+      return table(consumerGoods?['Item / Material','Qty','Qty Delivered','Unit Cost','Unit','Total Cost','','Actual Qty Purchase','Amount Purchase','Remaining/Difference','Amount Difference','Status','Remarks','Actions']:['Item / Material','Qty','Unit Cost','Unit','Total Cost','','Actual Qty Purchase','Amount Purchase','Remaining/Difference','Amount Difference','Status','Remarks','Actions'],itemRecordRows(rows));
     }
     return baseRecordTableWithOriginalHeaders(rows);
   };
@@ -3535,7 +3731,7 @@ body.dark-mode table tbody tr.pending-delete-row:hover > td{background:#5c303a!i
       `<tr class="category-row"><td colspan="${headers.length+1}"><div class="toolbar" style="justify-content:space-between"><span>${esc(category)}</span><span class="toolbar"><button class="btn secondary" style="padding:5px 8px;text-transform:none;letter-spacing:0;min-width:30px" title="Move category up" aria-label="Move category up" data-move-category="${esc(category)}|up">▲</button><button class="btn secondary" style="padding:5px 8px;text-transform:none;letter-spacing:0;min-width:30px" title="Move category down" aria-label="Move category down" data-move-category="${esc(category)}|down">▼</button><button class="btn secondary" style="padding:5px 8px;text-transform:none;letter-spacing:0" data-edit-category="${esc(category)}">Edit Category</button></span></div></td></tr>`,
       ...groups[category].map(item=>{
         let qty=itemPoQty(item),unitCost=itemPoMc(item),actualQty=itemPurchasedQty(item),actualAmount=itemPurchasedAmount(item),plannedTotal=qty*unitCost,qtyDiff=actualQty-qty,amountDiff=actualAmount-plannedTotal,over=qtyDiff>0||amountDiff>0,delivered=deliveredQty(item);
-        return [esc(item.description),qty,money(unitCost),esc(item.unit),money(plannedTotal),'<b>'+actualQty+'</b>','<b class="negative">'+money(actualAmount)+'</b>','<b class="'+(qtyDiff>0?'negative':qtyDiff<0?'positive':'')+'">'+(qtyDiff>0?'+':'')+qtyDiff+'</b>','<b class="'+(amountDiff>0?'negative':amountDiff<0?'positive':'')+'">'+(amountDiff>0?'+':'')+money(amountDiff)+'</b>','<span class="pill '+(over?'over':'done')+'">'+(over?'Over':'Within')+'</span>','<b>'+delivered+'</b>',esc(item.remarks),buttons('items',item.id)];
+        return [esc(item.description),qty,money(unitCost),esc(item.unit),money(plannedTotal),'','<b>'+actualQty+'</b>','<b class="negative">'+money(actualAmount)+'</b>','<b class="'+(qtyDiff>0?'negative':qtyDiff<0?'positive':'')+'">'+(qtyDiff>0?'+':'')+qtyDiff+'</b>','<b class="'+(amountDiff>0?'negative':amountDiff<0?'positive':'')+'">'+(amountDiff>0?'+':'')+money(amountDiff)+'</b>','<span class="pill '+(over?'over':'done')+'">'+(over?'Over':'Within')+'</span>','<b>'+delivered+'</b>',esc(item.remarks),buttons('items',item.id)];
       })
     ]);
   };
@@ -3599,7 +3795,8 @@ body.dark-mode table tbody tr.pending-delete-row:hover > td{background:#5c303a!i
     document.querySelectorAll('.dashboard-summary .card strong,.detail-summary .card strong,.budget-footer strong').forEach(element=>{
       const card=element.closest('.card,.budget-footer>div'),label=card?.querySelector('label')?.textContent.trim()||'';
       const fixedDashboardSummary=['Overall Contract Value','Overall Total Project Costs','Overall Remaining Budget','Overall Amount Payed','Uncollected Contract Balance','General Expenses'].includes(label);
-      const companyVisible=Boolean(card?.closest('.dashboard-summary')&&fixedDashboardSummary)||!configured||configured.has(label);
+      const visibilityKey=label==='Total Change'?'Total SOP':label;
+      const companyVisible=Boolean(card?.closest('.dashboard-summary')&&fixedDashboardSummary)||!configured||configured.has(label)||configured.has(visibilityKey);
       if(!element.dataset.amountSummaryMarkup){const snapshot=element.cloneNode(true);snapshot.querySelectorAll('[data-currency-final]').forEach(counter=>{counter.textContent=counter.dataset.currencyFinal});if(snapshot.dataset.currencyFinal)snapshot.textContent=snapshot.dataset.currencyFinal;element.dataset.amountSummaryMarkup=snapshot.innerHTML;}
       if(allowed&&companyVisible){element.innerHTML=element.dataset.amountSummaryMarkup;element.classList.remove('amount-summary-hidden');element.removeAttribute('aria-label');card?.classList.remove('amount-summary-hidden-card','amount-summary-company-hidden')}
       else{element.innerHTML='<span class="amount-summary-hidden-label">Hidden</span>';element.classList.add('amount-summary-hidden');element.setAttribute('aria-label',companyVisible?'Amount hidden by user permission':'Amount hidden by company configuration');card?.classList.add('amount-summary-hidden-card');card?.classList.remove('amount-summary-company-hidden')}
@@ -3724,9 +3921,12 @@ body.dark-mode table tbody tr.pending-delete-row:hover > td{background:#5c303a!i
   }
   ensureBillsAccess();
   const normalizedBillItem=value=>String(value||'').trim().toLowerCase().replace(/\s+/g,' ');
-  function billDeliveredRows(){
-    const purchaseRecords=linked('purchases',projectId),deliveries=linked('deliveries',projectId),grouped=new Map();
-    deliveries.forEach(delivery=>(Array.isArray(delivery.lines)?delivery.lines:[]).forEach(line=>{
+  function billDeliveryRecords(){const current=project()||{},ids=new Set([String(projectId||''),String(current.id||''),String(current.code||''),String(current.name||'')].filter(Boolean));return (db.deliveries||[]).filter(record=>{if(record.deleted)return false;const links=[record.project,record.projectId,record.projectCode,record.projectName].map(value=>String(value??'')).filter(Boolean);return links.some(value=>ids.has(value))}).slice().sort((a,b)=>{const time=value=>{const raw=value?.createdAt||value?.addedAt||value?.date||'';const parsed=Date.parse(raw);return Number.isFinite(parsed)?parsed:0};return time(a)-time(b)})}
+  function billDeliveryLines(delivery){return Array.isArray(delivery?.lines)?delivery.lines:Array.isArray(delivery?.items)?delivery.items:Array.isArray(delivery?.deliveryLines)?delivery.deliveryLines:[]}
+  function selectedBillDeliveryId(){return document.querySelector('[data-bill-delivery-select]:checked')?.value||document.getElementById('billDeliverySelect')?.value||''}
+  function billDeliveredRows(deliveryId=''){
+    const purchaseRecords=linked('purchases',projectId),deliveries=billDeliveryRecords().filter(delivery=>!deliveryId||String(delivery.id)===String(deliveryId)),grouped=new Map();
+    deliveries.forEach(delivery=>billDeliveryLines(delivery).forEach(line=>{
       const boqItem=linked('items',projectId).find(value=>line.itemId&&String(value.id||'')===String(line.itemId))||linked('items',projectId).find(value=>normalizedBillItem(value.description)===normalizedBillItem(line.item))||{},matches=purchaseRecords.filter(purchase=>{const purchaseItemRecord=purchaseItem(purchase)||{};return line.itemId&&String(purchase.itemId||'')===String(line.itemId)||normalizedBillItem(purchaseItemRecord.description||purchase.description)===normalizedBillItem(line.item)}),actualQty=matches.reduce((sum,purchase)=>sum+num(purchase.qty),0),actualAmount=matches.reduce((sum,purchase)=>sum+purchaseAmount(purchase),0),actualUnitCost=actualQty>0?actualAmount/actualQty:num(line.unitCost);
       const item=String(line.item||''),unit=String(line.unit||''),key=String(line.itemId||normalizedBillItem(item)+'|'+normalizedBillItem(unit));
       const existing=grouped.get(key);
@@ -3737,31 +3937,34 @@ body.dark-mode table tbody tr.pending-delete-row:hover > td{background:#5c303a!i
   function selectedBillPriceSource(){return document.querySelector('[data-bill-price-source]:checked')?.value||'actual'}
   function billBasePrice(row,source){return source==='boq'?num(row.boqUnitCost):num(row.actualUnitCost)}
   function billMarkupPrice(row,markup,source=selectedBillPriceSource()){return billBasePrice(row,source)*(1+num(markup)/100)}
-  function renderBillsTab(){
+  function billMarkupForIndex(index,fallback=''){const input=document.querySelector('[data-bill-markup="'+index+'"]'),value=input?.value?.trim()||fallback;return value}
+  function renderBillsTab(deliveryIdOverride=''){
     const records=document.getElementById('records');if(!records)return;
-    const rows=billDeliveredRows();
-    records.innerHTML='<section class="panel bills-generator-panel"><div class="toolbar" style="justify-content:space-between;align-items:flex-end"><div><h3 style="margin:0">Generate Bills PDF</h3><div class="sub">All delivered items are listed below. The actual purchase price is used for calculation but is never shown in the PDF.</div></div><div class="toolbar bills-generator-actions"><div class="group"><label for="billMarkupPercent">Markup per item (%)</label><input class="field" id="billMarkupPercent" type="number" min="0" step="any" placeholder="Example: 20" style="width:150px"></div><button class="btn" id="generateBillsPdf" type="button"><i class="bi bi-file-earmark-pdf" aria-hidden="true"></i> Generate Bills PDF</button></div></div><div class="sub" style="margin-top:12px">Markup price = actual purchase unit price + selected markup percentage.</div><div id="billsPreview">'+(rows.length?table(['Item / Material','Qty','Unit','Price','Total'],rows.map((row,index)=>[esc(row.item),row.qty,esc(row.unit),'<span data-bill-markup-price="'+index+'">—</span>','<span data-bill-total="'+index+'">—</span>'])):'<div class="empty">No delivered items found for this project.</div>')+'</div><div class="bills-preview-total"><span>Total Bills Amount</span><strong id="billsPreviewTotal">—</strong></div></section>';
+    const deliveries=billDeliveryRecords(),deliveryId=deliveryIdOverride||selectedBillDeliveryId()||deliveries[0]?.id||'',rows=billDeliveredRows(deliveryId);
+    const deliveryRows=deliveries.map((delivery,index)=>'<tr><td><input type="checkbox" data-bill-delivery-select value="'+esc(delivery.id)+'" '+(String(delivery.id)===String(deliveryId)?'checked':'')+' aria-label="Select delivery '+String(index+1)+'"></td><td>Delivery '+String(index+1)+(delivery.deliveryNo?' · '+esc(delivery.deliveryNo):'')+'</td><td>'+esc(delivery.date||'Undated')+'</td><td>'+String(billDeliveryLines(delivery).length)+'</td></tr>').join('');
+    records.innerHTML='<section class="panel bills-generator-panel"><div class="toolbar" style="justify-content:space-between;align-items:flex-end"><div><h3 style="margin:0">Generate Bills PDF</h3><div class="sub">Select one delivery below, then generate a bill from that delivery only. The actual purchase price is used for calculation but is never shown in the PDF.</div></div><div class="toolbar bills-generator-actions"><div class="group"><label for="billMarkupPercent">Default markup (%)</label><input class="field" id="billMarkupPercent" type="number" min="0" step="any" placeholder="Example: 20" style="width:150px"></div><button class="btn" id="generateBillsPdf" type="button"><i class="bi bi-file-earmark-pdf" aria-hidden="true"></i> Generate Bills PDF</button></div></div><div class="sub" style="margin-top:12px">Set a markup for each item below. Blank item markup uses the default markup.</div><div class="bills-delivery-list">'+(deliveries.length?'<table><thead><tr><th>Select</th><th>Delivery</th><th>Delivery Date</th><th>Items</th></tr></thead><tbody>'+deliveryRows+'</tbody></table>':'<div class="empty">No deliveries found for this project.</div>')+'</div><div id="billsPreview">'+(rows.length?table(['Item / Material','Qty','Unit','Unit Cost','Markup %','Price','Total'],rows.map((row,index)=>[esc(row.item),row.qty,esc(row.unit),'<span data-bill-unit-cost="'+index+'">—</span>','<input class="field bills-item-markup" data-bill-markup="'+index+'" type="number" min="0" step="any" placeholder="Default">','<span data-bill-markup-price="'+index+'">—</span>','<span data-bill-total="'+index+'">—</span>'])):'<div class="empty">No delivered items found for this delivery.</div>')+'</div><div class="bills-preview-total"><span>Total Bills Amount</span><strong id="billsPreviewTotal">—</strong></div></section>';
     const actions=records.querySelector('.bills-generator-actions'),sourceBox=document.createElement('div');sourceBox.className='group bills-price-source';sourceBox.innerHTML='<label>Price Source</label><div class="toolbar" style="gap:10px"><label><input type="checkbox" data-bill-price-source value="boq"> BOQ</label><label><input type="checkbox" data-bill-price-source value="actual" checked> Actual</label></div>';actions?.insertBefore(sourceBox,actions.firstElementChild);const sourceNote=records.querySelector('.bills-generator-panel > .sub');if(sourceNote)sourceNote.textContent='Price = selected BOQ or Actual unit price + markup percentage.';
-    const markupInput=document.getElementById('billMarkupPercent'),refresh=()=>{const value=markupInput.value.trim(),source=selectedBillPriceSource(),grandTotal=value===''?'—':money(rows.reduce((sum,row)=>sum+row.qty*billMarkupPrice(row,value,source),0));rows.forEach((row,index)=>{const price=value===''?'—':money(billMarkupPrice(row,value,source)),total=value===''?'—':money(row.qty*billMarkupPrice(row,value,source));const priceCell=document.querySelector('[data-bill-markup-price="'+index+'"]'),totalCell=document.querySelector('[data-bill-total="'+index+'"]');if(priceCell)priceCell.textContent=price;if(totalCell)totalCell.textContent=total});const grandTotalCell=document.getElementById('billsPreviewTotal');if(grandTotalCell)grandTotalCell.textContent=grandTotal};
-    markupInput.oninput=refresh;sourceBox.querySelectorAll('[data-bill-price-source]').forEach(input=>input.onchange=()=>{if(input.checked)sourceBox.querySelectorAll('[data-bill-price-source]').forEach(other=>{if(other!==input)other.checked=false});else if(!sourceBox.querySelector('[data-bill-price-source]:checked'))input.checked=true;refresh()});refresh();
+    const markupInput=document.getElementById('billMarkupPercent'),deliveryChecks=records.querySelectorAll('[data-bill-delivery-select]'),refresh=()=>{const value=markupInput.value.trim(),source=selectedBillPriceSource(),grandTotal=rows.reduce((sum,row,index)=>{const itemInput=document.querySelector('[data-bill-markup="'+index+'"]'),itemValue=itemInput?.value?.trim()||value;if(itemValue==='')return sum;return sum+row.qty*billMarkupPrice(row,itemValue,source)},0),hasMarkup=value!==''||[...records.querySelectorAll('[data-bill-markup]')].some(input=>input.value.trim()!=='');rows.forEach((row,index)=>{const itemInput=document.querySelector('[data-bill-markup="'+index+'"]'),itemValue=itemInput?.value?.trim()||value,unitCostCell=document.querySelector('[data-bill-unit-cost="'+index+'"]'),priceCell=document.querySelector('[data-bill-markup-price="'+index+'"]'),totalCell=document.querySelector('[data-bill-total="'+index+'"]');if(unitCostCell)unitCostCell.textContent=money(billBasePrice(row,source));const price=itemValue===''?'—':money(billMarkupPrice(row,itemValue,source)),total=itemValue===''?'—':money(row.qty*billMarkupPrice(row,itemValue,source));if(priceCell)priceCell.textContent=price;if(totalCell)totalCell.textContent=total});const grandTotalCell=document.getElementById('billsPreviewTotal');if(grandTotalCell)grandTotalCell.textContent=hasMarkup?money(grandTotal):'—'};
+    deliveryChecks.forEach(check=>check.onchange=()=>{if(!check.checked){if(!records.querySelector('[data-bill-delivery-select]:checked'))check.checked=true;return}deliveryChecks.forEach(other=>{if(other!==check)other.checked=false});const markup=markupInput.value,source=selectedBillPriceSource();renderBillsTab(check.value);const next=document.getElementById('billMarkupPercent');if(next){next.value=markup;next.dispatchEvent(new Event('input'))}const nextSource=records.querySelector('[data-bill-price-source][value="'+source+'"]');if(nextSource){nextSource.checked=true;nextSource.dispatchEvent(new Event('change'))}});
+    markupInput.oninput=refresh;records.querySelectorAll('[data-bill-markup]').forEach(input=>input.oninput=refresh);sourceBox.querySelectorAll('[data-bill-price-source]').forEach(input=>input.onchange=()=>{if(input.checked)sourceBox.querySelectorAll('[data-bill-price-source]').forEach(other=>{if(other!==input)other.checked=false});else if(!sourceBox.querySelector('[data-bill-price-source]:checked'))input.checked=true;refresh()});refresh();
     document.getElementById('generateBillsPdf').onclick=()=>generateBillsPdf();
   }
   function generateBillsPdf(){
-    const input=document.getElementById('billMarkupPercent'),raw=input?.value?.trim()||'';
-    if(raw===''||!Number.isFinite(Number(raw))||Number(raw)<0){alert('Please enter the markup percentage before generating the Bills PDF.');input?.focus();return}
-    const markup=Number(raw),source=selectedBillPriceSource(),rows=billDeliveredRows();
-    if(!rows.length){alert('No delivered items found for this project.');return}
-    const p=project()||{},companyRecord=(companies||[]).find(item=>String(item.id)===String(p.company)||String(item.name)===String(p.company))||(companies||[]).find(item=>String(item.id)===String(company))||{},companyName=companyRecord.name||p.company||'',billDate=todayLocal(),total=rows.reduce((sum,row)=>sum+row.qty*billMarkupPrice(row,markup,source),0),body=rows.map((row,index)=>{const price=billMarkupPrice(row,markup,source);return '<tr><td>'+String(index+1)+'</td><td>'+esc(row.item)+'</td><td class="number">'+esc(String(row.qty))+'</td><td>'+esc(row.unit)+'</td><td class="number">'+money(price)+'</td><td class="number">'+money(row.qty*price)+'</td></tr>'}).join('');
-    const doc='<!doctype html><html><head><meta charset="utf-8"><title>Bills - '+esc(p.name||'Project')+'</title><style>body{font:13px Arial,sans-serif;color:#18283f;margin:30px}h1{margin:0 0 5px;font-size:23px;text-align:center}h2{font-size:15px;text-align:center;font-weight:normal;margin:0 0 22px}.meta{display:grid;grid-template-columns:1fr 1fr;gap:7px 24px;margin:18px 0}.meta b{display:inline-block;min-width:105px}table{width:100%;border-collapse:collapse;margin-top:18px}th,td{border:1px solid #cbd6e2;padding:8px 7px;text-align:left;vertical-align:top}th{background:#eaf1f8;font-size:11px;text-transform:uppercase}td.number{text-align:right}.total{display:flex;justify-content:flex-end;margin-top:14px;font-size:16px}.sign{display:grid;grid-template-columns:1fr 1fr;gap:55px;margin-top:65px}.line{border-top:1px solid #333;padding-top:6px;text-align:center}@media print{button{display:none}tr{page-break-inside:avoid}}</style></head><body><button onclick="window.print()">Print / Save as PDF</button><h1>'+esc(companyName)+'</h1><h2>BILLS</h2><div class="meta"><div><b>Company Name:</b> '+esc(companyName)+'</div><div><b>Bill Date:</b> '+esc(billDate)+'</div><div><b>Project:</b> '+esc(p.name||'')+'</div><div><b>Project Code:</b> '+esc(p.code||'')+'</div><div><b>Delivered Items:</b> '+String(rows.length)+'</div></div><table><thead><tr><th>No.</th><th>Item / Material</th><th>Qty</th><th>Unit</th><th>Price</th><th>Total</th></tr></thead><tbody>'+body+'</tbody></table><div class="total"><b>Total Bills Amount:&nbsp; '+money(total)+'</b></div><div class="sign"><div class="line">Prepared By</div><div class="line">Received By</div></div></body></html>';
+    const input=document.getElementById('billMarkupPercent'),raw=input?.value?.trim()||'',source=selectedBillPriceSource(),deliveryId=selectedBillDeliveryId(),deliveryRecord=billDeliveryRecords().find(record=>String(record.id)===String(deliveryId)),rows=billDeliveredRows(deliveryId),itemInputs=[...document.querySelectorAll('[data-bill-markup]')],hasDefault=raw!==''&&Number.isFinite(Number(raw))&&Number(raw)>=0,hasPerItemMarkup=rows.length>0&&itemInputs.length===rows.length&&itemInputs.every(item=>{const value=item.value.trim();return value!==''&&Number.isFinite(Number(value))&&Number(value)>=0});
+    if(!hasDefault&&!hasPerItemMarkup){alert('Enter a default markup or a valid markup for every item before generating the Bills PDF.');input?.focus();return}
+    if(!deliveryRecord){alert('Please select a delivery to generate the bill.');return}
+    if(!rows.length){alert('No delivered items found for the selected delivery.');return}
+    const markupFor=index=>billMarkupForIndex(index,raw),p=project()||{},companyRecord=(companies||[]).find(item=>String(item.id)===String(p.company)||String(item.name)===String(p.company))||(companies||[]).find(item=>String(item.id)===String(company))||{},companyName=companyRecord.name||p.company||'',billDate=deliveryRecord.date||todayLocal(),total=rows.reduce((sum,row,index)=>sum+row.qty*billMarkupPrice(row,markupFor(index),source),0),body=rows.map((row,index)=>{const price=billMarkupPrice(row,markupFor(index),source);return '<tr><td>'+String(index+1)+'</td><td>'+esc(row.item)+'</td><td class="number">'+esc(String(row.qty))+'</td><td>'+esc(row.unit)+'</td><td class="number">'+money(price)+'</td><td class="number">'+money(row.qty*price)+'</td></tr>'}).join('');
+    const doc='<!doctype html><html><head><meta charset="utf-8"><title>Bills - '+esc(p.name||'Project')+'</title><style>body{font:13px Arial,sans-serif;color:#18283f;margin:30px}h1{margin:0 0 5px;font-size:23px;text-align:center}h2{font-size:15px;text-align:center;font-weight:normal;margin:0 0 22px}.meta{display:grid;grid-template-columns:1fr 1fr;gap:7px 24px;margin:18px 0}.meta b{display:inline-block;min-width:105px}table{width:100%;border-collapse:collapse;margin-top:18px}th,td{border:1px solid #cbd6e2;padding:8px 7px;text-align:left;vertical-align:top}th{background:#eaf1f8;font-size:11px;text-transform:uppercase}td.number{text-align:right}.total{display:flex;justify-content:flex-end;margin-top:14px;font-size:16px}.sign{display:grid;grid-template-columns:1fr 1fr;gap:55px;margin-top:65px}.line{border-top:1px solid #333;padding-top:6px;text-align:center}@media print{button{display:none}tr{page-break-inside:avoid}}</style></head><body><button onclick="window.print()">Print / Save as PDF</button><h1>'+esc(companyName)+'</h1><h2>BILLS</h2><div class="meta"><div><b>Company Name:</b> '+esc(companyName)+'</div><div><b>Bill Date:</b> '+esc(billDate)+'</div><div><b>Delivery No.:</b> '+esc(deliveryRecord.deliveryNo||'')+'</div><div><b>Delivery Date:</b> '+esc(deliveryRecord.date||'')+'</div><div><b>Project:</b> '+esc(p.name||'')+'</div><div><b>Project Code:</b> '+esc(p.code||'')+'</div><div><b>Delivered Items:</b> '+String(rows.length)+'</div></div><table><thead><tr><th>No.</th><th>Item / Material</th><th>Qty</th><th>Unit</th><th>Price</th><th>Total</th></tr></thead><tbody>'+body+'</tbody></table><div class="total"><b>Total Bills Amount:&nbsp; '+money(total)+'</b></div><div class="sign"><div class="line">Prepared By</div><div class="line">Received By</div></div></body></html>';
     const popup=window.open('','_blank');if(!popup){alert('Please allow pop-ups to generate the Bills PDF.');return}popup.document.open();popup.document.write(doc);popup.document.close();popup.focus();setTimeout(()=>popup.print(),300);
   }
   window.generateBillsPdf=generateBillsPdf;
   const baseApplyBillsWorkspace=applyFirebaseWorkspace;
   applyFirebaseWorkspace=function(value){baseApplyBillsWorkspace(value);ensureBillsAccess()};
   const baseDetailWithBills=detail;
-  detail=function(){baseDetailWithBills.apply(this,arguments);if(page!=='detail'||tab!=='bills')return;document.getElementById('addRow')?.remove();renderBillsTab()};
-  const billsStyle=document.createElement('style');billsStyle.textContent='.bills-generator-panel{margin-top:0}.bills-generator-actions{justify-content:flex-end}.bills-generator-actions .group{min-width:150px}.bills-generator-actions label{font-size:11px;font-weight:700;color:var(--muted)}#billsPreview{margin-top:14px}#billsPreview table{white-space:nowrap}.bills-preview-total{display:flex;justify-content:flex-end;align-items:center;gap:12px;margin-top:12px;padding:12px 14px;border:1px solid var(--line);border-radius:9px;background:var(--surface-2);font-weight:700}.bills-preview-total strong{font-size:18px;color:var(--green)}';document.head.appendChild(billsStyle);
-  const billPriceStyle=document.createElement('style');billPriceStyle.textContent='.bills-price-source{min-width:145px}.bills-price-source>label{display:block}.bills-price-source .toolbar label{font-weight:600;color:var(--text);font-size:13px;white-space:nowrap}.bills-price-source input{accent-color:var(--accent)}';document.head.appendChild(billPriceStyle);
+  detail=function(){baseDetailWithBills.apply(this,arguments);if(page!=='detail'||tab!=='bills')return;document.getElementById('addRow')?.remove();renderBillsTab();requestAnimationFrame(()=>{if(page==='detail'&&tab==='bills')renderBillsTab()})};
+  const billsStyle=document.createElement('style');billsStyle.textContent='.bills-generator-panel{margin-top:0}.bills-generator-actions{justify-content:flex-end}.bills-generator-actions .group{min-width:150px}.bills-generator-actions label{font-size:11px;font-weight:700;color:var(--muted)}.bills-delivery-list{margin-top:14px}.bills-delivery-list table{width:100%;border-collapse:collapse}.bills-delivery-list th,.bills-delivery-list td{padding:9px 10px;border-bottom:1px solid var(--line);text-align:left}.bills-delivery-list th:first-child,.bills-delivery-list td:first-child{width:76px;text-align:center}.bills-delivery-list input[type=checkbox]{width:17px;height:17px;accent-color:var(--accent)}#billsPreview{margin-top:14px}#billsPreview table{white-space:nowrap}.bills-item-markup{width:90px;min-width:80px}.bills-preview-total{display:flex;justify-content:flex-end;align-items:center;gap:12px;margin-top:12px;padding:12px 14px;border:1px solid var(--line);border-radius:9px;background:var(--surface-2);font-weight:700}.bills-preview-total strong{font-size:18px;color:var(--green)}';document.head.appendChild(billsStyle);
+  const billPriceStyle=document.createElement('style');billPriceStyle.textContent='.bills-price-source{min-width:145px}.bills-price-source>label{display:block}.bills-price-source .toolbar label{font-weight:600;color:var(--text);font-size:13px;white-space:nowrap}.bills-price-source input{accent-color:var(--accent)}body.dark-mode .bills-delivery-list table,body.dark-mode #billsPreview table{background:#202630!important;border-color:#46515f!important;color:#e3e8ee!important}body.dark-mode .bills-delivery-list th,body.dark-mode #billsPreview th{background:#2c3541!important;color:#d4dbe4!important;border-color:#46515f!important}body.dark-mode .bills-delivery-list td,body.dark-mode #billsPreview td{background:#202630!important;color:#e3e8ee!important;border-color:#46515f!important}body.dark-mode .bills-delivery-list tbody tr:hover td,body.dark-mode #billsPreview tbody tr:hover td{background:#293340!important}.bills-preview-total{color:var(--ink)}body.dark-mode .bills-preview-total{background:#252d37!important;border-color:#414c59!important;color:#e3e8ee!important}.bills-preview-total strong{color:var(--green)}body.dark-mode .bills-price-source .toolbar label{color:#e2e7ed!important}';document.head.appendChild(billPriceStyle);
   if(typeof render==='function'&&typeof loggedIn!=='undefined'&&loggedIn)setTimeout(()=>render(),0);
 })();
 </script>
