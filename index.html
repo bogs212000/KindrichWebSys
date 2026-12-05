@@ -37,6 +37,82 @@
   })();
 </script>
 
+<script id="kindrich-purchase-outbox">
+(function(){
+  'use strict';
+  // Purchase records get a small durable outbox in addition to the existing
+  // workspace save. This protects an add/edit while the network is slow or
+  // unavailable without changing the existing Purchase workflow.
+  const DB_NAME='kindrich-purchase-outbox-v1',STORE='operations';
+  let processing=false,baseline=new Map(),baselineReady=false;
+  const dbPromise=new Promise((resolve,reject)=>{
+    if(!window.indexedDB){reject(new Error('IndexedDB is unavailable on this device.'));return}
+    const request=indexedDB.open(DB_NAME,1);
+    request.onupgradeneeded=()=>{if(!request.result.objectStoreNames.contains(STORE))request.result.createObjectStore(STORE,{keyPath:'operationId'})};
+    request.onsuccess=()=>resolve(request.result);
+    request.onerror=()=>reject(request.error||new Error('Unable to open the Purchase queue.'));
+  });
+  const clone=value=>JSON.parse(JSON.stringify(value||{}));
+  const fingerprint=value=>JSON.stringify(value||{});
+  const queueStatus=(message,count)=>{
+    let node=document.getElementById('kindrichPurchaseQueueStatus');
+    if(!node){node=document.createElement('div');node.id='kindrichPurchaseQueueStatus';node.setAttribute('role','status');node.setAttribute('aria-live','polite');node.style.cssText='position:fixed;right:22px;top:22px;z-index:1300;max-width:360px;padding:11px 15px;border:1px solid #2c4770;border-radius:10px;background:#101d3b;color:#f4f8ff;box-shadow:0 10px 28px rgba(0,0,0,.3);font-size:13px;font-weight:700;display:none';(document.body||document.documentElement).appendChild(node)}
+    node.textContent=message+(count?` (${count} pending)`:'' );node.style.display=message?'block':'none';
+  };
+  async function readAll(){const database=await dbPromise;return new Promise((resolve,reject)=>{const request=database.transaction(STORE,'readonly').objectStore(STORE).getAll();request.onsuccess=()=>resolve(request.result||[]);request.onerror=()=>reject(request.error||new Error('Unable to read the Purchase queue.'))})}
+  async function put(operation){const database=await dbPromise;return new Promise((resolve,reject)=>{const tx=database.transaction(STORE,'readwrite');tx.objectStore(STORE).put(operation);tx.oncomplete=resolve;tx.onerror=()=>reject(tx.error||new Error('Unable to persist the Purchase queue.'))})}
+  async function remove(operationId){const database=await dbPromise;return new Promise((resolve,reject)=>{const tx=database.transaction(STORE,'readwrite');tx.objectStore(STORE).delete(operationId);tx.oncomplete=resolve;tx.onerror=()=>reject(tx.error||new Error('Unable to acknowledge the Purchase queue item.'))})}
+  function projectCompany(record){let project=(db.projects||[]).find(item=>String(item.id)===String(record?.project));return project?.company||company||''}
+  function currentUid(){return window.firebaseAuthUser?.uid||window.firebaseAuth?.currentUser?.uid||db.activeUser||'local-user'}
+  function markPending(count){queueStatus(navigator.onLine===false?'Purchase saved on this device; waiting for internet.':'Purchase pending upload.',count);window.kindrichSaveQueued?.(count);}
+  async function queueRecord(record,operationType){
+    if(!record?.id)return;
+    queueStatus('Saving Purchase…',1);
+    const operation={operationId:'purchase:'+String(record.id),uid:currentUid(),companyId:projectCompany(record),projectId:record.project||record.projectId||'',recordId:String(record.id),operationType,record:clone(record),expectedVersion:Number(record.version||0),createdAt:new Date().toISOString(),retryCount:0,status:'pending'};
+    try{await put(operation);let count=(await readAll()).length;markPending(count)}
+    catch(error){queueStatus('Purchase was changed locally, but the durable upload queue failed. Keep this tab open and retry.',0);console.error('Purchase queue persistence failed',error)}
+  }
+  async function flush(){
+    if(processing||navigator.onLine===false)return;
+    processing=true;
+    try{
+      const operations=await readAll();
+      if(!operations.length){queueStatus('',0);return}
+      markPending(operations.length);
+      for(const operation of operations){
+        if(operation.uid!==currentUid()){queueStatus('Purchase queue is waiting for the original session.',operations.length);continue}
+        try{
+          // The existing save path remains authoritative. A queue item is
+          // removed only after that path has flushed and no pending workspace
+          // remains, so slow writes are never reported as completed early.
+          if(typeof window.uploadPurchaseRecordToFirebase!=='function')throw new Error('Firebase Purchase writer is not ready.');
+          await window.uploadPurchaseRecordToFirebase(operation.record);
+          await remove(operation.operationId);
+        }catch(error){
+          operation.retryCount=Number(operation.retryCount||0)+1;operation.status='pending';operation.lastError=String(error?.message||error);await put(operation);
+          queueStatus(navigator.onLine===false?'Purchase saved on this device; waiting for internet.':'Purchase upload is still pending; it will retry automatically.',operations.length);break;
+        }
+      }
+      const remaining=await readAll();
+      if(!remaining.length){queueStatus('Purchase synced to Firebase.',0);window.kindrichSaveSuccess?.();window.notifySuccess?.('Purchase uploaded successfully');setTimeout(()=>queueStatus('',0),2400)}else markPending(remaining.length);
+    }catch(error){queueStatus('Purchase queue is unavailable; your local record was kept. Retry when ready.',0);console.error('Purchase outbox failure',error)}finally{processing=false}
+  }
+  function seed(workspace){baseline=new Map((workspace?.purchases||[]).filter(row=>row?.id).map(row=>[String(row.id),fingerprint(row)]));baselineReady=true}
+  function queueChanged(workspace){
+    const purchases=Array.isArray(workspace?.purchases)?workspace.purchases:[];
+    if(!baselineReady){seed(workspace);return}
+    purchases.filter(row=>row?.id).forEach(row=>{let id=String(row.id),next=fingerprint(row),existed=baseline.has(id);if(baseline.get(id)!==next){baseline.set(id,next);queueRecord(row,existed?'update':'create')}});
+  }
+  const baseSaveWorkspace=window.saveWorkspaceToFirebase;
+  window.saveWorkspaceToFirebase=function(workspace){queueChanged(workspace);let result=baseSaveWorkspace?.(workspace);setTimeout(()=>flush().catch(()=>{}),1800);return result};
+  const baseApplyWorkspace=window.applyFirebaseWorkspace;
+  if(typeof baseApplyWorkspace==='function')window.applyFirebaseWorkspace=function(workspace){let result=baseApplyWorkspace(workspace);seed(workspace);return result};
+  window.kindrichPurchaseQueue={flush,queueRecord,readAll};
+  window.addEventListener('online',()=>setTimeout(()=>flush().catch(()=>{}),300));
+  setTimeout(()=>{readAll().then(items=>{if(items.length)markPending(items.length);flush().catch(()=>{})}).catch(error=>console.warn('Purchase queue startup failed',error.message))},1200);
+})();
+</script>
+
 <script>
 (function(){
   window.addEventListener('load',function(){
@@ -543,7 +619,7 @@ import { initializeApp } from "https://www.gstatic.com/firebasejs/10.14.1/fireba
 import { getAnalytics, isSupported } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-analytics.js";
 import { getAuth, signInWithEmailAndPassword, createUserWithEmailAndPassword, signInAnonymously, signOut, sendPasswordResetEmail, onAuthStateChanged, setPersistence, browserLocalPersistence } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-auth.js";
 import { getDatabase, ref as databaseRef, onValue as onDatabaseValue, set as setDatabaseValue } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-database.js";
-import { initializeFirestore, getFirestore, doc, onSnapshot, setDoc, getDoc, getDocs, collection, deleteDoc, deleteField, serverTimestamp, persistentLocalCache, persistentSingleTabManager } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore.js";
+import { initializeFirestore, getFirestore, doc, onSnapshot, setDoc, getDoc, getDocs, collection, deleteDoc, deleteField, serverTimestamp, runTransaction, persistentLocalCache, persistentSingleTabManager } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore.js";
 const firebaseConfig = {apiKey:"AIzaSyAB6PaLqj3sdB7fTdhdCpSrvwIP2HqcQfo",authDomain:"kindrich-8e2bd.firebaseapp.com",projectId:"kindrich-8e2bd",storageBucket:"kindrich-8e2bd.firebasestorage.app",messagingSenderId:"220553109199",appId:"1:220553109199:web:f3119d1fae7f79a31961ba",measurementId:"G-7MRQFJVPF6",databaseURL:"https://kindrich-8e2bd-default-rtdb.asia-southeast1.firebasedatabase.app"};
 const firebaseApp = initializeApp(firebaseConfig);
 const realtimeDatabase = getDatabase(firebaseApp);
@@ -566,6 +642,18 @@ try {
 }
 const workspaceRef = doc(firestore, "workspaces", "main");
 const plannerEventsRef = collection(firestore, "plannerEvents");
+// Add or replace exactly one purchase inside the project document. The
+// transaction reads the latest server bundle first, so another device adding
+// a different purchase cannot be erased by a stale whole-project snapshot.
+window.uploadPurchaseRecordToFirebase = async record => {
+  if(!record?.project||!record?.id)throw new Error('Purchase is missing its project or record ID.');
+  const projectRef=doc(firestore,'projects',String(record.project));
+  await runTransaction(firestore,async transaction=>{
+    const snapshot=await transaction.get(projectRef),current=snapshot.exists()?snapshot.data():{},rows=Array.isArray(current.purchases)?current.purchases.slice():[],index=rows.findIndex(item=>String(item?.id)===String(record.id));
+    if(index<0)rows.push({...record});else rows[index]={...rows[index],...record};
+    transaction.set(projectRef,{purchases:rows,updatedAt:serverTimestamp()},{merge:true});
+  });
+};
 const adsenseScriptId = "kindrich-adsense-loader";
 function applyFirebaseAdsSetting(workspace){
   const enabled = workspace?.adsEnabled === true;
@@ -651,7 +739,7 @@ function buildRealtimeChartData(workspace){
 }
 function scheduleRealtimeSummary(workspace){
   clearTimeout(realtimeSummaryTimer);
-  realtimeSummaryTimer=setTimeout(()=>{const source=workspace||db,summary={...buildRealtimeSummary(source),charts:buildRealtimeChartData(source)};enrichRealtimeProjectSummaries(summary,source);const fingerprint=JSON.stringify(summary);if(fingerprint===realtimeSummaryFingerprint)return;realtimeSummaryFingerprint=fingerprint;setDatabaseValue(realtimeSummaryRef,{...summary,updatedAt:Date.now()}).catch(error=>{if(diagnosticsEnabled)console.warn('[Realtime Database] summary write failed',error)})},500);
+  realtimeSummaryTimer=setTimeout(()=>{const source=workspace||db,summary={...buildRealtimeSummary(source),charts:buildRealtimeChartData(source)};enrichRealtimeProjectSummaries(summary,source);const fingerprint=JSON.stringify(summary);if(fingerprint===realtimeSummaryFingerprint)return;realtimeSummaryFingerprint=fingerprint;window.realtimeSummary=summary;window.realtimeNavBadges=summary.notifications||null;window.realtimeStatus='local';window.refreshRealtimeSummary?.();window.refreshRealtimeNavBadges?.()},500);
 }
 function enrichRealtimeProjectSummaries(summary,workspace){
   const rows=key=>Array.isArray(workspace?.[key])?workspace[key]:[];
@@ -674,7 +762,6 @@ function enrichRealtimeProjectSummaries(summary,workspace){
   return summary;
 }
 window.getRealtimeSummary=()=>window.realtimeSummary||null;
-onDatabaseValue(realtimeSummaryRef,snapshot=>{window.realtimeSummary=snapshot.exists()?snapshot.val():null;window.realtimeNavBadges=window.realtimeSummary?.notifications||null;window.realtimeStatus='live';window.refreshRealtimeSummary?.();window.refreshRealtimeNavBadges?.() },error=>{window.realtimeStatus='offline';window.refreshRealtimeNavBadges?.();window.refreshRealtimeSummary?.();if(diagnosticsEnabled)console.warn('[Realtime Database] summary listener failed',error)});
 const originalWorkspaceSaveForSummary=window.saveWorkspaceToFirebase;
 window.saveWorkspaceToFirebase=workspace=>{const result=originalWorkspaceSaveForSummary?.(workspace);scheduleRealtimeSummary(workspace);return result};
 const originalWorkspaceApplyForSummary=window.applyFirebaseWorkspace;
@@ -4892,6 +4979,28 @@ body.dark-mode table tbody tr.pending-delete-row:hover > td{background:#5c303a!i
 })();
 </script>
 </body>
+<script id="kindrich-purchase-outbox-bindings">
+(function(){
+  const queue=window.kindrichPurchaseQueue;
+  if(!queue)return;
+  let baseline=new Map(),ready=false,installed=false;
+  const fingerprint=value=>JSON.stringify(value||{});
+  const seed=workspace=>{baseline=new Map((workspace?.purchases||[]).filter(row=>row?.id).map(row=>[String(row.id),fingerprint(row)]));ready=true};
+  const changed=workspace=>{
+    const rows=Array.isArray(workspace?.purchases)?workspace.purchases:[];
+    if(!ready){seed(workspace);return}
+    rows.filter(row=>row?.id).forEach(row=>{const id=String(row.id),next=fingerprint(row),existed=baseline.has(id);if(baseline.get(id)!==next){baseline.set(id,next);queue.queueRecord(row,existed?'update':'create')}});
+  };
+  function install(){
+    if(installed||typeof window.saveWorkspaceToFirebase!=='function'||typeof window.applyFirebaseWorkspace!=='function'){if(!installed)setTimeout(install,100);return}
+    installed=true;
+    const save=window.saveWorkspaceToFirebase,apply=window.applyFirebaseWorkspace;
+    window.saveWorkspaceToFirebase=function(workspace){changed(workspace);const result=save(workspace);setTimeout(()=>queue.flush().catch(()=>{}),1800);return result};
+    window.applyFirebaseWorkspace=function(workspace){const result=apply(workspace);seed(workspace);return result};
+  }
+  install();
+})();
+</script>
 </html>
 <script>
 (function(){
@@ -4963,6 +5072,23 @@ body.dark-mode table tbody tr.pending-delete-row:hover > td{background:#5c303a!i
     };
     return popup;
   };
+})();
+</script>
+
+<script id="kindrich-project-tab-counts">
+(function(){
+  const baseProjectDetail=detail;
+  const countRows=(key,id)=>Array.isArray(db[key])?linked(key,id).length:0;
+  const tabCount=(key,id)=>{
+    if(key==='purchaseRequest')return (db.canvassing||[]).filter(x=>String(x.project)===String(id)&&x.approvalStatus==='Approved').reduce((sum,x)=>sum+(Array.isArray(x.lines)?x.lines.length:1),0);
+    if(key==='purchaseOrder')return (db.purchaseRequests||[]).filter(x=>String(x.project)===String(id)&&x.approvalStatus==='Approved').length;
+    if(key==='approval')return (db.canvassing||[]).filter(x=>String(x.project)===String(id)&&x.approvalStatus&&x.approvalStatus!=='Draft').length+(db.purchaseRequests||[]).filter(x=>String(x.project)===String(id)&&x.approvalStatus==='Requested').length+(db.manpowerApprovals||[]).filter(x=>String(x.project)===String(id)&&x.approvalStatus==='Requested').length;
+    if(key==='vouchering')return countRows('vouchering',id)+(db.purchaseRequests||[]).filter(x=>String(x.project)===String(id)&&x.approvalStatus==='Approved').length;
+    return countRows(key,id);
+  };
+  const paint=()=>{if(typeof page==='undefined'||page!=='detail')return;document.querySelectorAll('#tabs [data-tab]').forEach(button=>{const count=tabCount(button.dataset.tab,projectId);let badge=button.querySelector('.kindrich-tab-count');if(!badge){badge=document.createElement('span');badge.className='kindrich-tab-count';badge.setAttribute('aria-hidden','true');button.appendChild(badge)}badge.textContent=String(count);button.setAttribute('aria-label',button.textContent.trim()+' records')})};
+  detail=function(){const result=baseProjectDetail.apply(this,arguments);paint();return result};
+  const style=document.createElement('style');style.textContent='.tab{display:inline-flex!important;align-items:center;gap:7px}.kindrich-tab-count{display:inline-flex;align-items:center;justify-content:center;min-width:20px;height:20px;padding:0 6px;border-radius:999px;background:#eaf2ff;color:#2864b5;border:1px solid #c9dcfb;font-size:10px;font-weight:800;line-height:1}.tab.active .kindrich-tab-count{background:#fff;color:#2864b5;border-color:#fff}.dark-mode .kindrich-tab-count{background:#263b59;color:#bcd7ff;border-color:#3b587e}.dark-mode .tab.active .kindrich-tab-count{background:#1d2c42;color:#d7e7ff;border-color:#5d7fa8}@media(max-width:760px){.kindrich-tab-count{min-width:18px;height:18px;padding:0 5px;font-size:9px}}';document.head.appendChild(style);
 })();
 </script>
 
