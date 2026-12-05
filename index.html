@@ -87,6 +87,8 @@
           // remains, so slow writes are never reported as completed early.
           if(typeof window.uploadPurchaseRecordToFirebase!=='function')throw new Error('Firebase Purchase writer is not ready.');
           await window.uploadPurchaseRecordToFirebase(operation.record);
+          window.kindrichOwnPurchaseWrites=window.kindrichOwnPurchaseWrites||{};
+          window.kindrichOwnPurchaseWrites[operation.recordId]=Date.now();
           await remove(operation.operationId);
         }catch(error){
           operation.retryCount=Number(operation.retryCount||0)+1;operation.status='pending';operation.lastError=String(error?.message||error);await put(operation);
@@ -340,9 +342,9 @@ function logAndSave(action,target,details=''){writeLog(action,target,details);sa
 function enforceConfiguredUser(){if(db.users.length)return;db.activeUser='';loggedIn=false;sessionStorage.removeItem('kindrich_logged_in')}
 enforceConfiguredUser();
 function data(){return db}
-function projects(){const configured=(db.companies||[]).find(item=>String(item.id)===String(company)),selectedCompany=(companies||[]).find(item=>String(item.id)===String(company))||configured,selectedId=String(company||''),selectedName=String(selectedCompany?.name||'').trim().toLowerCase();return (db.projects||[]).filter(x=>{const value=String(x.company||'').trim();return !value||value===selectedId||value.toLowerCase()===selectedName})}
-function linked(type,id){return (db[type]||[]).filter(x=>!x.deleted&&String(x.project??x.projectId??'')===String(id??''))}
-function project(){return (db.projects||[]).find(x=>x.id===projectId)||null}
+function projects(){const configured=(db.companies||[]).find(item=>String(item.id)===String(company)),selectedCompany=(companies||[]).find(item=>String(item.id)===String(company))||configured,selectedId=String(company||''),selectedName=String(selectedCompany?.name||'').trim().toLowerCase();return (db.projects||[]).filter(x=>!x.deleted&&(()=>{const value=String(x.company||'').trim();return !value||value===selectedId||value.toLowerCase()===selectedName})())}
+function linked(type,id){const deletionRequests=Array.isArray(db.deleteRequests)?db.deleteRequests:[],storageType=deleteKey(type),finalized=new Set(deletionRequests.filter(request=>String(request?.status||'').toLowerCase()==='deleted'&&String(deleteKey(request?.type||''))===String(storageType)).map(request=>String(request.recordId||'')));return (db[storageType]||[]).filter(x=>!x.deleted&&!finalized.has(String(x.id||''))&&String(x.project??x.projectId??'')===String(id??''))}
+function project(){return (db.projects||[]).find(x=>x.id===projectId&&!x.deleted)||null}
 function purchaseAmount(x){return num(x?.amount)||num(x?.qty)*num(x?.unitCost||x?.cost)}
 function itemPoMc(x){return num(x?.poMc)||num(x?.mc)||0}
 function isApprovedManpower(x){return String(x?.approvalStatus||'Approved').toLowerCase()==='approved'}
@@ -393,12 +395,12 @@ function bindConfigActions(){let active=$('activeUserSelect');if(active)active.o
 function setRoleForm(role){$('configRoleId').value=role.id||'';$('configRoleName').value=role.name||'';document.querySelectorAll('[name="roleNav"]').forEach(x=>x.checked=(role.nav||[]).includes(x.value));document.querySelectorAll('[name="roleTab"]').forEach(x=>x.checked=(role.tabs||[]).includes(x.value))}
 function saveConfigRole(){let id=$('configRoleId').value,name=$('configRoleName').value.trim(),nav=[...document.querySelectorAll('[name="roleNav"]:checked')].map(x=>x.value),tabs=[...document.querySelectorAll('[name="roleTab"]:checked')].map(x=>x.value);if(!name){alert('Please enter a role name.');return}if(!nav.length||!tabs.length){alert('Please allow at least one aside navigation item and one project tab.');return}if(id){let r=db.roles.find(x=>x.id===id);if(!r)return;r.name=name;r.nav=nav;r.tabs=tabs;logAndSave('Update','Role',name)}else{db.roles.push({id:uid(),name,nav,tabs});logAndSave('Add','Role',name)}}
 function editUser(id){let u=db.users.find(x=>x.id===id);if(!u)return;configEditingUser=id;$('configUsername').value=u.username||'';$('configPassword').value=u.password||'';$('configUserRole').value=u.role||db.roles[0]?.id||'';let btn=$('addConfigUser');if(btn)btn.textContent='Update User';$('configUsername').focus()}
-function deleteKey(type){return type==='project'?'projects':type==='user'?'users':type==='role'?'roles':type}
+function deleteKey(type){return type==='project'?'projects':type==='user'?'users':type==='role'?'roles':type==='documents'?'complianceDocuments':type}
 function deleteLabel(type,id){let key=deleteKey(type),row=(db[key]||[]).find(x=>x.id===id)||{};return row.name||row.username||row.description||row.category||row.code||row.supplier||row.payee||row.entity||row.date||id}
 function requestDelete(type,id){let key=deleteKey(type),row=(db[key]||[]).find(x=>x.id===id);if(!row){alert('Record not found.');return}let label=deleteLabel(type,id);if(!confirm('Request delete for '+label+'?'))return;db.deleteRequests=db.deleteRequests||[];if(db.deleteRequests.some(x=>x.status==='Pending'&&x.type===type&&x.recordId===id)){alert('This data is already requested for deletion.');return}let request={id:uid(),type,recordId:id,label,requestedBy:currentUser().username,requestedAt:new Date().toISOString().slice(0,19).replace('T',' '),status:'Pending'};db.deleteRequests.unshift(request);window.pendingEditUndo={type:'deleteRequest',requestIds:[request.id],label,expires:Date.now()+10000};writeLog('Update','Delete Request',type+': '+label);save()}
 function deleteUser(id){let u=db.users.find(x=>x.id===id);if(!u||db.users.length<=1){alert('At least one user is required.');return}requestDelete('user',id)}
 
-function deleteRole(id){let r=db.roles.find(x=>x.id===id);if(!r||db.roles.length<=1){alert('At least one role is required.');return}if(db.users.some(u=>u.role===id)){alert('This role is assigned to a user. Change the user role first.');return}requestDelete('role',id)}function performDelete(type,id){let key=deleteKey(type),removed=(db[key]||[]).find(x=>x.id===id)||{};if(type==='user'){if(db.users.length<=1){alert('At least one user is required.');return false}db.users=db.users.filter(x=>x.id!==id);if(window.deleteUserFromFirebase)window.deleteUserFromFirebase(id);if(db.activeUser===id)db.activeUser=db.users[0]?.id||'';writeLog('Delete','User',removed.username||id);return true}if(type==='role'){if(db.roles.length<=1){alert('At least one role is required.');return false}if(db.users.some(u=>u.role===id)){alert('This role is assigned to a user. Change the user role first.');return false}db.roles=db.roles.filter(x=>x.id!==id);writeLog('Delete','Role',removed.name||id);return true}if(type==='forwarded'&&removed.forwardBatchId){db.forwarded=db.forwarded.filter(x=>x.forwardBatchId!==removed.forwardBatchId)}else{db[key]=db[key].filter(x=>x.id!==id)}writeLog('Delete',type,removed.name||removed.description||removed.category||removed.code||id);if(type==='project'&&window.deleteProjectFromFirebase)window.deleteProjectFromFirebase(id);if(type==='project'){for(let k of ['items','purchases','manpower','manpowerApprovals','expenses','forwarded','canvassing','vouchering','payed'])db[k]=db[k].filter(x=>x.project!==id);if(projectId===id){projectId=null;page='projects'}}return true}
+function deleteRole(id){let r=db.roles.find(x=>x.id===id);if(!r||db.roles.length<=1){alert('At least one role is required.');return}if(db.users.some(u=>u.role===id)){alert('This role is assigned to a user. Change the user role first.');return}requestDelete('role',id)}function performDelete(type,id){let key=deleteKey(type),removed=(db[key]||[]).find(x=>x.id===id)||{};if(type==='user'){if(db.users.length<=1){alert('At least one user is required.');return false}db.users=db.users.filter(x=>x.id!==id);if(window.deleteUserFromFirebase)window.deleteUserFromFirebase(id);if(db.activeUser===id)db.activeUser=db.users[0]?.id||'';writeLog('Delete','User',removed.username||id);return true}if(type==='role'){if(db.roles.length<=1){alert('At least one role is required.');return false}if(db.users.some(u=>u.role===id)){alert('This role is assigned to a user. Change the user role first.');return false}db.roles=db.roles.filter(x=>x.id!==id);writeLog('Delete','Role',removed.name||id);return true}const now=new Date().toISOString(),actor=currentUser()?.username||'system',mark=row=>({...row,deleted:true,deletedAt:now,deletedBy:actor,deleteReason:row.deleteReason||'Approved deletion request',previousStatus:row.previousStatus??row.status,updatedAt:now});if(type==='forwarded'&&removed.forwardBatchId){db.forwarded=db.forwarded.map(x=>x.forwardBatchId===removed.forwardBatchId?mark(x):x)}else{db[key]=(db[key]||[]).map(x=>x.id===id?mark(x):x)}writeLog('Delete',type,removed.name||removed.description||removed.category||removed.code||id);if(type==='project'){db.projects=(db.projects||[]).map(x=>x.id===id?mark(x):x);for(let k of ['items','purchases','manpower','manpowerApprovals','expenses','forwarded','canvassing','vouchering','payed','deliveries','heavyEquipment','itemConversions','purchaseRequests','savedRfqs','warranties','sop','generatedExpenses','complianceDocuments'])db[k]=(db[k]||[]).map(x=>x.project===id?mark(x):x);if(projectId===id){projectId=null;page='projects'}}return true}
 function confirmDeleteRequest(id){let req=(db.deleteRequests||[]).find(x=>x.id===id);if(!req)return;if(!confirm('Permanently delete '+req.label+'?'))return;if(!requireAdminDeletePassword())return;if(performDelete(req.type,req.recordId)){req.status='Deleted';req.confirmedBy=currentUser().username;req.confirmedAt=new Date().toISOString().slice(0,19).replace('T',' ');save()}}
 function cancelDeleteRequest(id){let req=(db.deleteRequests||[]).find(x=>x.id===id);if(!req)return;if(!confirm('Cancel delete request for '+req.label+'?'))return;req.status='Cancelled';req.confirmedBy=currentUser().username;req.confirmedAt=new Date().toISOString().slice(0,19).replace('T',' ');writeLog('Update','Delete Request','Cancelled '+req.type+': '+req.label);save()}
 function confirmationList(){let pending=(db.deleteRequests||[]).filter(x=>x.status==='Pending'),history=(db.deleteRequests||[]).filter(x=>x.status!=='Pending').slice(0,20);$('content').innerHTML=cards([['Pending Delete Requests',pending.length,'Waiting confirmation','raw'],['Completed Requests',history.length,'Latest 20','raw'],['Total Requests',(db.deleteRequests||[]).length,'All delete requests','raw'],['Admin Password','Required','Before permanent delete','raw']])+`<section class="panel"><div class="toolbar" style="justify-content:space-between;margin-bottom:14px"><h3 style="margin:0">Requested to Delete</h3><span class="sub">Confirming delete will permanently remove the selected data.</span></div>${table(['Requested At','Requested By','Data Type','Data Name','Status','Actions'],pending.map(x=>[esc(x.requestedAt),esc(x.requestedBy),esc(x.type),esc(x.label),'<span class="pill over">Pending</span>',`<button class="btn danger" style="padding:5px 8px" data-confirm-delete="${esc(x.id)}">Confirm Delete</button> <button class="btn secondary" style="padding:5px 8px" data-cancel-delete="${esc(x.id)}">Cancel</button>`]))}</section><section class="panel"><h3>Delete Request History</h3>${table(['Requested At','Requested By','Data Type','Data Name','Status','Confirmed By'],history.map(x=>[esc(x.requestedAt),esc(x.requestedBy),esc(x.type),esc(x.label),`<span class="pill ${x.status==='Deleted'?'done':'over'}">${esc(x.status)}</span>`,esc(x.confirmedBy||'')]))}</section>`}
@@ -444,7 +446,7 @@ function bindProjectDateFields(){let start=document.querySelector('[name="start"
 function bindPurchaseAmountFields(){let item=document.querySelector('[name="itemId"]'),qty=document.querySelector('[name="qty"]'),cost=document.querySelector('[name="unitCost"]'),amount=document.querySelector('[name="amount"]');if(!item||!qty||!cost||!amount)return;let selectedCost=()=>{let it=linked('items',projectId).find(x=>x.id===item.value)||{};return itemPoMc(it)},sync=()=>{amount.value=preciseMoneyInputValue(num(qty.value)*num(cost.value))};item.addEventListener('change',()=>{cost.value=preciseMoneyInputValue(selectedCost())||'';sync()});[qty,cost].forEach(el=>['input','change','keyup'].forEach(evt=>el.addEventListener(evt,sync)));if(!num(cost.value))cost.value=preciseMoneyInputValue(selectedCost())||'';sync()}
 $('form').onsubmit=e=>{e.preventDefault();let type=formType,key=type==='project'?'projects':type,fd=new FormData(e.target),rec={id:editing||uid()};if(type==='forwarded'&&document.querySelector('[data-forward-lines]')){let direction=String(fd.get('forwardDirection')||'out'),target=String(fd.get('forwardProject')||''),date=String(fd.get('forwardDate')||todayLocal()),remarks=String(fd.get('forwardRemarks')||'').trim(),itemIds=fd.getAll('forwardItemId'),qtys=fd.getAll('forwardQty'),amounts=fd.getAll('forwardAmount'),targetProject=db.projects.find(x=>x.id===target);if(!target||target===projectId){alert('Please select another project.');return}let rows=itemIds.map((itemId,i)=>{let item=linked('items',projectId).find(x=>x.id===itemId)||{};return {itemId:String(itemId||''),item:item.description||'',unit:item.unit||'',qty:num(qtys[i]),amount:num(amounts[i])}}).filter(x=>x.itemId&&x.qty>0&&x.amount>0);if(!rows.length){alert('Please add at least one item with quantity and amount.');return}let batchId=uid(),source=projectId,destination=target;rows.forEach(row=>{let outId=uid(),inId=uid(),common={itemId:row.itemId,item:row.item,unit:row.unit,qty:row.qty,amount:row.amount,date,direction,remarks,forwardBatchId:batchId};db.forwarded.push({...common,id:direction==='out'?outId:inId,project:direction==='out'?source:destination,counterpartyProject:direction==='out'?destination:source});db.forwarded.push({...common,id:direction==='out'?inId:outId,project:direction==='out'?destination:source,counterpartyProject:direction==='out'?source:destination,direction:direction==='out'?'in':'out'});});writeLog('Add','Forwarded',rows.length+' item(s) '+(direction==='out'?'forwarded out':'forwarded in'));$('modal').classList.remove('show');save();return}if(type==='manpower'&&document.querySelector('[data-manpower-lines]')){let dates=fd.getAll('mpDate'),names=fd.getAll('mpName'),roles=fd.getAll('mpRole'),days=fd.getAll('mpDays'),rates=fd.getAll('mpRate'),remarks=fd.getAll('mpRemarks'),prev=editing?db.manpower.find(x=>x.id===editing):null,rows=names.map((name,i)=>({id:editing&&i===0?editing:uid(),project:projectId,date:String(dates[i]||todayLocal()),name:String(name||'').trim(),role:String(roles[i]||'').trim(),days:num(days[i]),rate:num(rates[i]),remarks:String(remarks[i]||'').trim(),approvalStatus:editing&&i===0?(prev?.approvalStatus||'Draft'):'Draft',requestedAt:editing&&i===0?(prev?.requestedAt||''):'',approvedAt:editing&&i===0?(prev?.approvedAt||''):'',approvalBatchId:editing&&i===0?(prev?.approvalBatchId||''):''})).filter(x=>x.name||x.role||x.days||x.rate);if(!rows.length){alert('Please add at least one worker.');return}if(editing){let i=db.manpower.findIndex(x=>x.id===editing);if(i>=0)db.manpower[i]=rows[0];let extra=rows.slice(1);if(extra.length)db.manpower.push(...extra);writeLog('Update','Manpower',rows[0].name+(extra.length?' + '+extra.length+' new worker(s)':''))}else{db.manpower.push(...rows);writeLog('Add','Manpower',rows.length+' worker(s)')}$('modal').classList.remove('show');save();return}if(type==='canvassing'&&document.querySelector('[data-canvass-lines]')){let prev=editing?db.canvassing.find(x=>x.id===editing):{};rec.project=projectId;rec.date=String(fd.get('date')||'').trim();let supplierChoice=String(fd.get('supplier')||'').trim();rec.supplier=supplierChoice==='__manual__'?String(fd.get('supplierManual')||'').trim():supplierChoice;rec.remarks=String(fd.get('remarks')||'').trim();let itemIds=fd.getAll('lineItemId'),qtys=fd.getAll('lineQty'),units=fd.getAll('lineUnit'),costs=fd.getAll('lineUnitCost'),adds=fd.getAll('lineAdditionalAmount'),notes=fd.getAll('lineAdditionalRemarks'),remarks=fd.getAll('lineRemarks');rec.lines=itemIds.map((itemId,i)=>{let it=linked('items',projectId).find(x=>x.id===itemId)||{},qty=num(qtys[i]),unitCost=num(costs[i])||itemPoMc(it),additionalAmount=num(adds[i]),amount=qty*unitCost+additionalAmount;return {itemId:String(itemId||''),item:it.description||'',qty,unit:String(units[i]||it.unit||''),unitCost,additionalAmount,amount,additionalRemarks:String(notes[i]||'').trim(),remarks:String(remarks[i]||'').trim()}}).filter(line=>line.itemId||line.item||line.qty||line.unitCost||line.additionalAmount);if(!rec.lines.length){alert('Please add at least one item to canvass.');return}rec.amount=canvassTotal(rec);rec.approvalStatus=prev.approvalStatus||'Draft';rec.requestedAt=prev.requestedAt||'';rec.approvedAt=prev.approvedAt||'';if(editing){let i=db.canvassing.findIndex(x=>x.id===editing);db.canvassing[i]=rec;writeLog('Update','Canvassing',rec.supplier)}else{db.canvassing.push(rec);writeLog('Add','Canvassing',rec.supplier)}$('modal').classList.remove('show');save();return}if(type!=='project')rec.project=projectId;specs[type].forEach(([k,,kind])=>rec[k]=kind==='number'?num(fd.get(k)):String(fd.get(k)||'').trim());if(type==='project'){rec.retentionAmount=num(rec.budget)*num(rec.retentionPercent)/100;rec.taxPercent=7;rec.taxAmount=num(rec.budget)/1.12*0.07}if(type==='expenses'&&rec.category&&!db.categories.includes(rec.category)){db.categories.push(rec.category);saveCategoryToFirebase(rec.category)}if(type==='purchases'){rec.amount=purchaseAmount(rec);delete rec.retentionPercent;delete rec.retentionAmount}if(type==='canvassing'){let it=linked('items',projectId).find(x=>x.id===rec.itemId)||{};rec.item=it.description||rec.item;rec.unit=rec.unit||it.unit||'';rec.unitCost=num(rec.unitCost)||itemPoMc(it);rec.amount=num(rec.qty)*num(rec.unitCost)+num(rec.additionalAmount);rec.lines=canvassLines(rec);rec.approvalStatus=rec.approvalStatus||'Draft'}if(editing){let i=db[key].findIndex(x=>x.id===editing);db[key][i]=rec;writeLog('Update',type,rec.name||rec.description||rec.category||rec.code||rec.date||rec.id)}else{db[key].push(rec);writeLog('Add',type,rec.name||rec.description||rec.category||rec.code||rec.date||rec.id)}$('modal').classList.remove('show');save()};function del(type,id){requestDelete(type,id)}
 function save(){localStorage.setItem('kindrich_project_workspace_v2',JSON.stringify(db));if(window.saveWorkspaceToFirebase)window.saveWorkspaceToFirebase(db);let msg=pendingToast;pendingToast='';render();if(msg)notifySuccess(msg)}function download(name,data,mime){let a=document.createElement('a'),u=URL.createObjectURL(new Blob([data],{type:mime}));a.href=u;a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(u),1000)}
-function applyFirebaseWorkspace(value){db={...blank(),...value};ensureConfig();enforceConfiguredUser();(db.companies||[]).forEach(item=>{if(item?.id&&item.name&&!companies.some(existing=>String(existing.id)===String(item.id)))companies.push({id:String(item.id),name:String(item.name)})});if(!companies.some(item=>String(item.id)===String(company))&&companies.length)company=companies[0].id;localStorage.setItem('kindrich_project_workspace_v2',JSON.stringify(db));if(!$('modal').classList.contains('show'))render()}
+function applyFirebaseWorkspace(value){db={...blank(),...value};ensureConfig();enforceConfiguredUser();(db.companies||[]).forEach(item=>{if(item?.id&&item.name&&!companies.some(existing=>String(existing.id)===String(item.id)))companies.push({id:String(item.id),name:String(item.name)})});if(!companies.some(item=>String(item.id)===String(company))&&companies.length)company=companies[0].id;localStorage.setItem('kindrich_project_workspace_v2',JSON.stringify(db));if(!window.kindrichApplyingRemoteSnapshot&&!$('modal').classList.contains('show'))render()}
 function applyFirebaseCategories(values){db.categories=[...new Set(values.filter(Boolean))].sort((a,b)=>a.localeCompare(b));localStorage.setItem('kindrich_project_workspace_v2',JSON.stringify(db));if(!$('modal').classList.contains('show'))render()}
 function saveCategoryToFirebase(category){if(window.saveCategoryToFirebase)window.saveCategoryToFirebase(category)}
 window.getWorkspaceData=()=>db;window.applyFirebaseWorkspace=applyFirebaseWorkspace;window.applyFirebaseCategories=applyFirebaseCategories;
@@ -925,6 +927,29 @@ window.saveRolesToFirebase = roles => {
 let projectDocumentRows=[],projectDocumentsListenerStarted=false,projectDocumentsLoaded=false,latestWorkspaceSnapshot=null,projectDocumentsReadyResolve=()=>{};
 const projectDocumentsReady=new Promise(resolve=>{projectDocumentsReadyResolve=resolve});
 function mergeProjectDocuments(workspace){let nested=['items','purchases','manpower','manpowerApprovals','expenses','canvassing','forwarded','vouchering','payed','deliveries','heavyEquipment','itemConversions','purchaseRequests','savedRfqs','warranties','sop','generatedExpenses','complianceDocuments','deleteRequests'],rows=projectDocumentRows.map(x=>({id:x.id,data:x.data||{}}));if(!rows.length)return workspace;let projectRows=rows.map(({id,data})=>{let project={...data};nested.forEach(key=>delete project[key]);return {...project,id:project.id||id}}),merge=(current,incoming)=>{let result=Array.isArray(current)?[...current]:[],byId=new Map(result.map((x,i)=>[x?.id,i]));incoming.forEach(x=>{if(!x)return;let index=x.id&&byId.get(x.id);if(index===undefined){result.push(x);if(x.id)byId.set(x.id,result.length-1);return}let existing=result[index];Object.keys(x).forEach(key=>{if((existing[key]===undefined||existing[key]===null||existing[key]==='')&&x[key]!==undefined&&x[key]!==null&&x[key]!=='')existing[key]=x[key]})});return result};workspace.projects=merge(workspace.projects,projectRows);nested.forEach(key=>{let incoming=rows.flatMap(({id,data})=>{let projectKey=data.id||id;return Array.isArray(data[key])?data[key].map(record=>({...record,project:record.project||record.projectId||projectKey})):[]});workspace[key]=merge(workspace[key],incoming)});return workspace}
+// A project document is authoritative for the project-scoped arrays it actually
+// contains. Reconcile removals as well as additions; otherwise an approved
+// deletion can be resurrected by the legacy workspace snapshot on refresh.
+const baseMergeProjectDocuments=mergeProjectDocuments;
+mergeProjectDocuments=function(workspace){
+  const merged=baseMergeProjectDocuments(workspace),nested=['items','purchases','manpower','manpowerApprovals','expenses','canvassing','forwarded','vouchering','payed','deliveries','heavyEquipment','itemConversions','purchaseRequests','savedRfqs','warranties','sop','generatedExpenses','complianceDocuments','deleteRequests'];
+  projectDocumentRows.forEach(({id,data})=>{
+    const projectKey=String(data?.id||id||'');
+    if(!projectKey)return;
+    nested.forEach(key=>{
+      if(!Object.prototype.hasOwnProperty.call(data||{},key)||!Array.isArray(data[key]))return;
+      const incoming=data[key].map(record=>({...record,project:record.project||record.projectId||projectKey}));
+      const incomingIds=new Set(incoming.map(record=>String(record?.id||'')));
+      merged[key]=(merged[key]||[]).filter(record=>{
+        const belongs=String(record?.project??record?.projectId??'')===projectKey;
+        return !belongs||incomingIds.has(String(record?.id||''));
+      });
+      const existingIds=new Set(merged[key].map(record=>String(record?.id||'')));
+      incoming.forEach(record=>{if(!existingIds.has(String(record?.id||'')))merged[key].push(record)});
+    });
+  });
+  return merged;
+};
 function primeDocumentFingerprints(workspace){
   (workspace.projects||[]).forEach(item=>lastDocumentFingerprints.projects.set(item.id,documentFingerprint(projectBundle(workspace,item))));
   const roles=workspace.roles||[];
@@ -981,7 +1006,7 @@ async function applyWorkspaceSnapshot(snap,forceRender=false){
    lastWorkspaceFingerprint=documentFingerprint(merged);
    primeWorkspaceFields(merged);
   applyingRemote=true;
-  try{if(window.applyFirebaseWorkspace)window.applyFirebaseWorkspace(merged)}finally{applyingRemote=false}
+  try{window.kindrichApplyingRemoteSnapshot=true;if(window.applyFirebaseWorkspace)window.applyFirebaseWorkspace(merged)}finally{window.kindrichApplyingRemoteSnapshot=false;applyingRemote=false}
   const shouldRender=initialWorkspaceEvent||window.firebaseWorkspaceReady===false||forceRender;
   initialWorkspaceEvent=false;
   if(shouldRender){window.firebaseWorkspaceReady=true;render()}
@@ -990,16 +1015,42 @@ let firestoreListenersStarted=false;
 function startFirestoreListeners(){
   if(firestoreListenersStarted)return;
   firestoreListenersStarted=true;
-  let initialWorkspaceLoading=true;
+  let initialWorkspaceLoading=true,projectListenerInitialized=false;
+  const projectPurchaseIds=new Map();
+  let remoteRenderTimer=0;
+  const scheduleRemoteRender=()=>{
+    if(!loggedIn||document.querySelector('.modal.show'))return;
+    clearTimeout(remoteRenderTimer);
+    remoteRenderTimer=setTimeout(()=>{
+      remoteRenderTimer=0;
+      if(loggedIn&&!document.querySelector('.modal.show')&&typeof render==='function')render();
+    },180);
+  };
+  const showRemotePurchaseNotice=records=>{
+    const own=window.kindrichOwnPurchaseWrites||{},now=Date.now(),remote=records.filter(record=>now-Number(own[String(record.id)]||0)>10000);
+    if(!remote.length)return;
+    let node=document.getElementById('kindrichRemoteDataNotice');
+    if(!node){node=document.createElement('div');node.id='kindrichRemoteDataNotice';node.setAttribute('role','status');node.setAttribute('aria-live','polite');node.style.cssText='position:fixed;right:22px;top:76px;z-index:1290;max-width:360px;padding:10px 14px;border:1px solid #2b6cb0;border-radius:9px;background:#102849;color:#eef7ff;box-shadow:0 10px 28px rgba(0,0,0,.28);font-size:13px;font-weight:700';(document.body||document.documentElement).appendChild(node)}
+    node.textContent=remote.length===1?'New Purchase added by another user.':remote.length+' new Purchases added by another user.';
+    clearTimeout(window.kindrichRemoteDataNoticeTimer);window.kindrichRemoteDataNoticeTimer=setTimeout(()=>node.remove(),4500);
+  };
   projectDocumentsListenerStarted=true;
-  trackedSnapshot('projects:all',collection(firestore,'projects'),snapshot=>{
+  trackedSnapshot('projects:all',collection(firestore,'projects'),async snapshot=>{
+    const previous=new Map(projectPurchaseIds),additions=[];
+    snapshot.docs.forEach(item=>{
+      const nextRows=Array.isArray(item.data()?.purchases)?item.data().purchases:[],nextIds=new Set(nextRows.map(row=>String(row?.id)).filter(Boolean));
+      if(projectListenerInitialized){const oldIds=previous.get(item.id)||new Set();nextRows.forEach(row=>{if(row?.id&&!oldIds.has(String(row.id)))additions.push(row)})}
+      projectPurchaseIds.set(item.id,nextIds);
+    });
     projectDocumentRows=snapshot.docs.map(item=>({id:item.id,data:item.data()}));
     projectDocumentsLoaded=true;
     projectDocumentsReadyResolve();
-    if(latestWorkspaceSnapshot&&!initialWorkspaceEvent)applyWorkspaceSnapshot(latestWorkspaceSnapshot,true).catch(error=>console.warn('Project data merge failed',error));
+    if(latestWorkspaceSnapshot&&!initialWorkspaceEvent){try{await applyWorkspaceSnapshot(latestWorkspaceSnapshot,false);scheduleRemoteRender()}catch(error){console.warn('Project data merge failed',error)}}
+    if(projectListenerInitialized&&!snapshot.metadata?.hasPendingWrites&&!snapshot.metadata?.fromCache)showRemotePurchaseNotice(additions);
+    projectListenerInitialized=true;
   },error=>{projectDocumentsListenerStarted=false;projectDocumentsReadyResolve();console.warn('Project documents listener failed',error)});
   window.kindrichLoadingStart?.('Loading workspace...');
-  trackedSnapshot('workspace:main',workspaceRef,snap=>{applyWorkspaceSnapshot(snap).catch(error=>{console.warn('Workspace sync failed',error);window.firebaseWorkspaceReady=true;if(!loggedIn)render()}).finally(()=>{if(initialWorkspaceLoading){initialWorkspaceLoading=false;window.kindrichLoadingEnd?.()}})},err=>{console.warn('Workspace listener failed',err);window.firebaseWorkspaceReady=true;if(!loggedIn)render();if(initialWorkspaceLoading){initialWorkspaceLoading=false;window.kindrichLoadingEnd?.()}});
+  trackedSnapshot('workspace:main',workspaceRef,snap=>{applyWorkspaceSnapshot(snap).then(()=>{if(!initialWorkspaceLoading)scheduleRemoteRender()}).catch(error=>{console.warn('Workspace sync failed',error);window.firebaseWorkspaceReady=true;if(!loggedIn)render()}).finally(()=>{if(initialWorkspaceLoading){initialWorkspaceLoading=false;window.kindrichLoadingEnd?.()}})},err=>{console.warn('Workspace listener failed',err);window.firebaseWorkspaceReady=true;if(!loggedIn)render();if(initialWorkspaceLoading){initialWorkspaceLoading=false;window.kindrichLoadingEnd?.()}});
   window.plannerEvents=[];
   window.savePlannerEvent=event=>{
     const id=event?.id||uid(),payload={...event,id,updatedAt:serverTimestamp()};
@@ -2236,13 +2287,15 @@ body.dark-mode .actual-profit-card strong.negative{color:#ff9aaa!important}
     if(!p||!summary)return;
     document.querySelectorAll('.project-summary-row').forEach(row=>{let projectSummary=row.querySelector(':scope > .project-summary');if(projectSummary)row.before(projectSummary);row.remove()});
     document.querySelectorAll('.kindrich-monitor-row,.kindrich-retention-summary,.project-compliance-inline').forEach(node=>node.remove());
-    const rows=(db.complianceDocuments||[]).filter(item=>item.project===p.id);
+    const projectRefs=new Set([p.id,p.code,p.name].map(value=>String(value??'').trim()).filter(Boolean));
+    const rows=(db.complianceDocuments||[]).filter(item=>[item.project,item.projectId,item.projectCode,item.projectName].some(value=>projectRefs.has(String(value??'').trim())));
     document.querySelector('[data-kindrich-compliance-summary]')?.remove();
     const counts=Object.fromEntries(complianceStatuses.map(status=>[status,0]));
     rows.forEach(item=>{let status=complianceStatuses.includes(item.status)?item.status:'Not Started';counts[status]++});
     const total=rows.length;
     const documentPercent=item=>{if(String(item.status||'')==='Completed')return 100;let start=new Date(String(item.createdAt||todayLocal())+'T00:00:00'),due=new Date(String(item.dueDate||'')+'T00:00:00');if(isNaN(start)||isNaN(due)||due<=start)return 0;return Math.max(0,Math.min(99,Math.round((Date.now()-start.getTime())/(due.getTime()-start.getTime())*100)))};
     const statusClass=item=>String(item.status||'Not Started').toLowerCase().replace(/[^a-z]+/g,'-');
+    const complianceDate=item=>{let value=String(item.complianceDate||item.date||'').trim();if(/^\d{4}-\d{2}-\d{2}$/.test(value)){let [year,month,day]=value.split('-');return month+'/'+day+'/'+year}return value||'Date not set'};
     const projectSummary=summary.querySelector('.project-summary');
     if(!projectSummary)return;
     let summaryRow=summary.querySelector(':scope > .project-summary-row');
@@ -2250,8 +2303,8 @@ body.dark-mode .actual-profit-card strong.negative{color:#ff9aaa!important}
     const checkedRows=rows.filter(item=>item.compliant===true||String(item.status||'')==='Completed');
     const complianceInline=document.createElement('div');
     complianceInline.className='project-compliance-inline';
-    complianceInline.innerHTML=`<strong>Documents Compliance</strong><span class="project-compliance-list">${checkedRows.length?checkedRows.map(item=>`<span class="project-compliance-chip"><i class="bi bi-check-circle-fill" aria-hidden="true"></i>${esc(item.documentName||'Unnamed document')}</span>`).join(''):'<span class="project-compliance-empty">No checked documents</span>'}</span>`;
-    summaryRow.append(complianceInline);
+    complianceInline.innerHTML=`<strong>Documents Compliance</strong><span class="project-compliance-list">${checkedRows.length?checkedRows.map(item=>`<span class="project-compliance-line"><i class="bi bi-check-circle-fill" aria-hidden="true"></i>${esc(item.documentName||'Unnamed document')} - ${esc(complianceDate(item))}</span>`).join(''):'<span class="project-compliance-empty">No checked documents</span>'}</span>`;
+    projectSummary.append(complianceInline);
     const retention=document.createElement('section');
     retention.className='panel kindrich-retention-summary';
     const due=String(p.retentionDueDate||''),startDate=new Date(String(p.start||todayLocal())+'T00:00:00'),dueDate=new Date(due+'T00:00:00');
@@ -2263,7 +2316,7 @@ body.dark-mode .actual-profit-card strong.negative{color:#ff9aaa!important}
   const baseDetailWithComplianceSummary=detail;
   detail=function(){baseDetailWithComplianceSummary();requestAnimationFrame(complianceSummary)};
   const complianceSummaryStyle=document.createElement('style');
-  complianceSummaryStyle.textContent='.project-compliance-inline{min-width:0;padding:10px 12px;border:1px solid var(--line);border-radius:9px;background:var(--surface);color:var(--ink)}.project-compliance-inline>strong{display:block;margin-bottom:7px;font-size:13px}.project-compliance-list{display:flex;flex-wrap:wrap;gap:5px}.project-compliance-chip{display:inline-flex;align-items:center;gap:4px;max-width:100%;padding:4px 7px;border-radius:999px;background:var(--surface-2);color:var(--ink);font-size:11px;line-height:1.25}.project-compliance-chip i{color:#19a974}.project-compliance-empty{color:var(--muted);font-size:11px}body.dark-mode .project-compliance-inline{background:#202630;border-color:#46515f;color:#e3e8ee}body.dark-mode .project-compliance-chip{background:#2c3541;color:#e3e8ee}';
+  complianceSummaryStyle.textContent='.project-compliance-inline{min-width:0;margin-top:12px;padding:10px 12px;border:1px solid var(--line);border-radius:9px;background:var(--surface);color:var(--ink)}.project-compliance-inline>strong{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:7px;font-size:13px}.project-compliance-count{font-size:10px;color:var(--muted);font-weight:700}.project-compliance-list{display:grid;gap:4px}.project-compliance-line{display:block;color:var(--ink);font-size:12px;line-height:1.35}.project-compliance-line i{color:#19a974;margin-right:5px}.project-compliance-empty{color:var(--muted);font-size:11px}body.dark-mode .project-compliance-inline{background:#202630;border-color:#46515f;color:#e3e8ee}body.dark-mode .project-compliance-line{color:#e3e8ee}';
   document.head.appendChild(complianceSummaryStyle);
   const retentionStyle=document.createElement('style');
   retentionStyle.textContent='.kindrich-monitor-row{display:grid;grid-template-columns:minmax(0,1.5fr) minmax(220px,1fr);gap:10px;margin-top:10px}.kindrich-monitor-row>.panel{margin:0}.kindrich-retention-summary{padding:10px 12px}.kindrich-retention-summary h3{margin:0 0 5px;font-size:13px}.kindrich-retention-progress{display:flex;align-items:center;gap:8px;margin-top:10px}.kindrich-retention-progress span{height:7px;flex:1;background:#e6edf4;border-radius:8px;overflow:hidden}.kindrich-retention-progress i{display:block;height:100%;background:#f0b429;border-radius:8px}.kindrich-retention-progress b{font-size:11px;color:#f0b429;min-width:32px;text-align:right}@media(max-width:760px){.kindrich-monitor-row{grid-template-columns:1fr}}body.dark-mode .kindrich-retention-progress span{background:#293a61}';
@@ -2519,7 +2572,7 @@ body.dark-mode .actual-profit-card strong.negative{color:#ff9aaa!important}
 (function(){
   if(!tabDefs.some(item=>item[0]==='conversions')){
     const index=tabDefs.findIndex(item=>item[0]==='items');
-    tabDefs.splice(index<0?0:index+1,0,['conversions','Item Conversions']);
+    tabDefs.splice(index<0?0:index+1,0,['conversions','Cashout']);
   }
   db.itemConversions=Array.isArray(db.itemConversions)?db.itemConversions:[];
   db.roles.forEach(role=>{if(Array.isArray(role.tabs)&&!role.tabs.includes('conversions'))role.tabs.push('conversions')});
@@ -2540,7 +2593,7 @@ body.dark-mode .actual-profit-card strong.negative{color:#ff9aaa!important}
   function openItemConversionForm(id=null){
     addConversionAccess();
     const existing=id?db.itemConversions.find(item=>item.id===id):null,items=conversionItems(),source=items.find(item=>item.id===(existing?.sourceItemId||''))||items[0],sourceId=existing?.sourceItemId||source?.id||'';
-    formType='itemConversions';editing=id;$('form').dataset.formType='itemConversions';$('form').querySelector('[type=submit]').style.display='';$('form').querySelector('[type=submit]').innerHTML='<i class="bi bi-check2"></i> Save Conversion';$('modal').querySelector('.dialog').classList.add('wide-dialog');$('modalTitle').textContent=(id?'Edit ':'Add ')+'Item Conversion';
+    formType='itemConversions';editing=id;$('form').dataset.formType='itemConversions';$('form').querySelector('[type=submit]').style.display='';$('form').querySelector('[type=submit]').innerHTML='<i class="bi bi-check2"></i> Save Cashout';$('modal').querySelector('.dialog').classList.add('wide-dialog');$('modalTitle').textContent=(id?'Edit ':'Add ')+'Cashout';
     const sourceOptions=items.map(item=>`<option value="${esc(item.id)}" ${item.id===sourceId?'selected':''}>${esc(item.description||'Unnamed item')} (${esc(item.unit||'')})</option>`).join('');
     const destinationOptions=['<option value="">Select BOQ item</option>',...items.map(item=>`<option value="${esc(item.id)}" ${item.id===(existing?.destinationItemId||'')?'selected':''}>${esc(item.description||'Unnamed item')} (${esc(item.unit||'')})</option>`),`<option value="__manual__" ${existing?.conversionType==='item'&&!existing?.destinationItemId?'selected':''}>Manual destination item</option>`].join('');
     $('fields').innerHTML=`<div class="group"><label>Date</label><input class="field" name="conversionDate" type="date" value="${esc(existing?.date||todayLocal())}" required></div><div class="group"><label>Conversion Type</label><select class="field" name="conversionType" id="conversionType"><option value="cash" ${!existing||existing.conversionType==='cash'?'selected':''}>Item to Cash</option><option value="item" ${existing?.conversionType==='item'?'selected':''}>Item to Item</option></select></div><div class="group wide"><label>Source BOQ Item</label><select class="field" name="sourceItemId" id="sourceItemId" required>${sourceOptions||'<option value="">No BOQ items available</option>'}</select></div><div class="group"><label>Source Quantity</label><input class="field" name="sourceQty" id="sourceQty" type="number" min="0.000001" step="any" value="${existing?.sourceQty??''}" required></div><div class="group"><label>Current BOQ Unit Cost (₱)</label><input class="field" id="sourceUnitCost" type="text" value="${money(source?conversionCost(source):0)}" readonly></div><div class="group"><label>Source Value (₱)</label><input class="field" id="sourceValue" type="text" value="${money(existing?.sourceValue||0)}" readonly></div><div class="group" data-conversion-cash-field><label>Cash Adjustment %</label><input class="field" name="adjustmentPercent" id="adjustmentPercent" type="number" min="0" max="100" step="any" value="${existing?.adjustmentPercent??10}"><small class="sub">Cash result = source value × (100% − adjustment).</small></div><div class="group" data-conversion-item-field><label>Destination BOQ Item</label><select class="field" name="destinationItemId" id="destinationItemId">${destinationOptions}</select></div><div class="group" data-conversion-item-field><label>Conversion Factor</label><input class="field" name="conversionFactor" id="conversionFactor" type="number" min="0.000001" step="any" value="${existing?.conversionFactor??1}"><small class="sub">Destination quantity = source quantity × factor.</small></div><div class="group" data-conversion-item-field><label>Destination Item Name</label><input class="field" name="destinationDescription" id="destinationDescription" value="${esc(existing?.destinationDescription||'')}" placeholder="Required for manual destination"></div><div class="group" data-conversion-item-field><label>Destination Unit</label><input class="field" name="destinationUnit" id="destinationUnit" value="${esc(existing?.destinationUnit||'')}"></div><div class="group"><label id="conversionResultLabel">Cash Amount (₱)</label><input class="field" id="conversionResult" type="text" value="${money(existing?.conversionAmount||0)}" readonly></div><div class="group wide"><label>Remarks</label><textarea class="field" name="conversionRemarks" rows="3" maxlength="500">${esc(existing?.remarks||'')}</textarea></div><div class="group wide"><p class="sub conversion-safety-note"><i class="bi bi-info-circle" aria-hidden="true"></i> Conversions are tracked separately. They do not change BOQ quantities, purchase totals, project expenses, or remaining budget.</p></div>`;
@@ -2566,7 +2619,7 @@ body.dark-mode .actual-profit-card strong.negative{color:#ff9aaa!important}
     baseDetailWithConversions();if(tab!=='conversions')return;
     const records=document.getElementById('records'),rows=linked('itemConversions',projectId),bar=document.getElementById('expandTable')?.parentElement;
     document.getElementById('addRow')?.remove();
-    if(bar&&!document.getElementById('addItemConversion')){bar.insertAdjacentHTML('afterbegin','<button class="btn" id="addItemConversion" type="button"><i class="bi bi-arrow-left-right" aria-hidden="true"></i> Add Conversion</button>');document.getElementById('addItemConversion').onclick=()=>openForm('itemConversions')}
+    if(bar&&!document.getElementById('addItemConversion')){bar.insertAdjacentHTML('afterbegin','<button class="btn" id="addItemConversion" type="button"><i class="bi bi-cash-coin" aria-hidden="true"></i> Add Cashout</button>');document.getElementById('addItemConversion').onclick=()=>openForm('itemConversions')}
     const cashTotal=rows.filter(row=>row.conversionType==='cash').reduce((sum,row)=>sum+num(row.conversionAmount),0);
     const summary=`<div class="conversion-summary"><div><span>Cash Converted</span><b>${money(cashTotal)}</b></div><p>Conversion values are informational and excluded from project expense and BOQ purchase totals.</p></div>`;
     if(records)records.innerHTML=summary+table(['No.','Date','Type','Source BOQ Item','Source Qty','Destination','Converted Qty','Adjustment','Conversion Amount','Remarks','Actions'],rows.map((row,index)=>[index+1,esc(row.date||''),row.conversionType==='cash'?'Item to Cash':'Item to Item',esc(row.sourceDescription||''),num(row.sourceQty),esc(row.destinationDescription||'Cash'),row.conversionType==='item'?num(row.destinationQty):'—',row.conversionType==='cash'?num(row.adjustmentPercent)+'%':'—',`<b class="${row.conversionType==='cash'?'positive':''}">${money(row.conversionAmount)}</b>`,esc(row.remarks||''),buttons('itemConversions',row.id)]));bindActions();
@@ -2605,7 +2658,7 @@ body.dark-mode .actual-profit-card strong.negative{color:#ff9aaa!important}
   const baseTotalsWithSopRetention=totals;
   totals=function(p){
     const result=baseTotalsWithSopRetention(p),sop=linked('sop',p?.id).reduce((sum,item)=>sum+num(item.amount),0),retention=projectRetentionAmount(p),retentionHeld=p?.retentionCollected===true?0:retention;
-    return {...result,sop,retention,retentionHeld,balance:num(result.balance)-sop-retentionHeld};
+    return {...result,sop,retention,retentionHeld,balanceBeforeRetention:num(result.balance)-sop,balance:num(result.balance)-sop-retentionHeld};
   };
   const baseOpenFormWithRetentionStatus=openForm;
   openForm=function(type,id){
@@ -2635,10 +2688,10 @@ body.dark-mode .actual-profit-card strong.negative{color:#ff9aaa!important}
     if(remainingCard){let note=remainingCard.querySelector('small');if(note)note.textContent='Budget - tax - costs - SOP - uncollected retention'}
     requestAnimationFrame(()=>{
       const card=document.querySelector('.kindrich-retention-summary');if(!card)return;
-      const due=String(p.retentionDueDate||''),collected=p.retentionCollected===true,amount=projectRetentionAmount(p),sub=card.querySelector('.sub'),progress=card.querySelector('.kindrich-retention-progress i'),status=card.querySelector('.kindrich-retention-progress b');
+      const due=String(p.retentionDueDate||''),collected=p.retentionCollected===true,amount=projectRetentionAmount(p),dueValue=due?new Date(due+'T00:00:00'):null,daysToCollect=dueValue&&!isNaN(dueValue)?Math.ceil((dueValue.getTime()-Date.now())/86400000):null,countdown=collected?'Collected':daysToCollect===null?'Collection date not set':daysToCollect>0?daysToCollect+' days to collect':daysToCollect===0?'Due today':Math.abs(daysToCollect)+' days overdue',sub=card.querySelector('.sub'),progress=card.querySelector('.kindrich-retention-progress i'),status=card.querySelector('.kindrich-retention-progress b');
       if(sub)sub.innerHTML='Retention Amount: <b>'+money(collected?0:amount)+'</b> · '+(collected?'Collected':(due?'Uncollected · Due '+esc(due):'Collection date not set'));
       if(progress)progress.style.width=collected?'100%':progress.style.width;
-      if(status)status.textContent=collected?'Collected':status.textContent;
+      if(status)status.textContent=countdown;
     });
   };
   const style=document.createElement('style');style.textContent='.retention-collected-field{grid-column:1/-1;padding:8px 10px;border:1px solid var(--line);border-radius:6px;background:var(--panel)}.retention-collected-field label{display:flex;align-items:center;gap:7px}.retention-collected-field input{margin:0}';document.head.appendChild(style);
@@ -3185,9 +3238,9 @@ body.dark-mode .scroll table:has(th.item-col) td:nth-child(10) .pill.over{backgr
     const form=$('form');
     form.dataset.formType='simpleItemCashConversion';
     form.querySelector('[type=submit]').style.display='';
-    form.querySelector('[type=submit]').innerHTML='<i class="bi bi-check2"></i> Save Conversion';
+    form.querySelector('[type=submit]').innerHTML='<i class="bi bi-check2"></i> Save Cashout';
     $('modal').querySelector('.dialog').classList.add('wide-dialog');
-    $('modalTitle').textContent=(id?'Edit ':'Add ')+'Item to Cash Conversion';
+    $('modalTitle').textContent=(id?'Edit ':'Add ')+'Cashout';
     $('fields').innerHTML='<div class="group"><label>Date</label><input class="field" name="cashConversionDate" type="date" value="'+esc(existing?.date||todayLocal())+'" required></div><div class="group"><label>Amount (₱)</label><input class="field" name="cashConversionAmount" type="number" min="0.01" step="any" inputmode="decimal" value="'+esc(existing?.conversionAmount??'')+'" required></div><div class="group wide"><label>Remarks</label><textarea class="field" name="cashConversionRemarks" rows="3" maxlength="500">'+esc(existing?.remarks||'')+'</textarea></div><div class="group wide"><p class="sub"><i class="bi bi-info-circle" aria-hidden="true"></i> This amount will be deducted from the project remaining budget.</p></div>';
     $('modal').classList.add('show');
   }
@@ -3524,7 +3577,7 @@ body.dark-mode .delivery-details-header h3{color:#e5edff}body.dark-mode .deliver
     const remainingCard=[...document.querySelectorAll('.detail-summary .card')].find(card=>card.querySelector('label')?.textContent.trim()==='Remaining Budget');
     const remainingNote=remainingCard?.querySelector('small');
     if(remainingNote)remainingNote.textContent='Budget - tax - costs - cashout - SOP - uncollected retention';
-    const remainingValue=num(t.balance)-cashToEntity;
+    const retentionHeld=p.retentionCollected===true?0:projectRetentionAmount(p),remainingValue=num(t.balanceBeforeRetention??(num(t.balance)+retentionHeld))-retentionHeld-cashToEntity;
     const remainingValueNode=remainingCard?.querySelector('strong span');
     if(remainingValueNode)remainingValueNode.textContent=money(remainingValue);
     host.querySelector('[data-cashout-summary]')?.remove();
@@ -3639,9 +3692,10 @@ body.dark-mode table tbody tr.pending-delete-row:hover > td{background:#5c303a!i
     const p=project(),t=p?totals(p):null,host=document.querySelector('.detail-summary .cards');
     if(!p||!t||!host)return;
     const cashout=(db.itemConversions||[]).filter(record=>!record.deleted&&String(record.project)===String(p.id)&&record.conversionType==='cash').reduce((sum,record)=>sum+Math.max(0,num(record.entityAmount??record.conversionAmount)),0)||num(t.cashout);
-    const total=num(t.materials)+num(t.labor)+num(t.other)+num(t.tax)+cashout;
+    const uncollectedRetention=p.retentionCollected===true?0:projectRetentionAmount(p);
     const totalSop=linked('sop',p.id).reduce((sum,record)=>sum+num(record.amount),0);
     const actualEquipment=linked('heavyEquipment',p.id).reduce((sum,record)=>sum+num(record.amount),0);
+    const total=num(t.labor)+num(t.materials)+actualEquipment+num(t.other)+num(t.forwardedIn)+num(t.tax)+totalSop+uncollectedRetention;
     let sopCard=host.querySelector('[data-total-sop-summary]')||[...host.children].find(item=>item.querySelector('label')?.textContent.trim()==='Total SOP');
     if(!sopCard){
       sopCard=document.createElement('div');
@@ -3661,7 +3715,7 @@ body.dark-mode table tbody tr.pending-delete-row:hover > td{background:#5c303a!i
       const remaining=host.querySelector('[data-cashout-summary]')||[...host.children].find(item=>item.querySelector('label')?.textContent.trim()==='Remaining Budget');
       if(remaining)remaining.before(card);else host.append(card);
     }
-    card.title='Total Project Costs = Actual Purchase Items + Manpower Expenses + Other Expenses + Tax Amount + Cashout Amount.';
+    card.title='Total Project Costs = Manpower Expenses + Actual Materials Expenses + Actual Equipment Expenses + Other Expenses + Forward In + Tax Amount + Total Change + Uncollected Retention.';
     card.setAttribute('aria-label','Total Project Costs: '+money(total));
     card.innerHTML='<label>Total Project Costs</label><strong class="negative" style="color:#bd4553!important"><span>'+money(total)+'</span></strong><small>Purchases + manpower + other expenses + tax + cashout</small>';
     const upsertSummaryCard=(label,value,note,klass='')=>{
@@ -3678,7 +3732,12 @@ body.dark-mode table tbody tr.pending-delete-row:hover > td{background:#5c303a!i
     const totalBoqAmount=linked('items',p.id).filter(item=>!item.deleted).reduce((sum,item)=>sum+(itemPoQty(item)*itemPoMc(item)),0);
     upsertSummaryCard('Total BOQ Amount',totalBoqAmount,'BOQ Monitoring Total Cost = Qty × Unit Cost.');
     upsertSummaryCard('Amount Payed',num(t.payed),'Total collected or paid amount recorded for this project.');
-    upsertSummaryCard('Remaining Budget',num(t.balance)-cashout,'Project Budget − tax − project costs − cashout.');
+    upsertSummaryCard('Uncollected',num(p.budget)-num(t.payed),'Project Budget − Amount Payed.');
+    const retentionSummaryAmount=projectRetentionAmount(p),retentionCollected=p.retentionCollected===true;
+    ['Retention Collected','Uncollected Retention'].filter(label=>label!==(retentionCollected?'Retention Collected':'Uncollected Retention')).forEach(label=>[...host.children].filter(node=>node.querySelector('label')?.textContent.trim()===label).forEach(node=>node.remove()));
+    upsertSummaryCard(retentionCollected?'Retention Collected':'Uncollected Retention',retentionSummaryAmount,retentionCollected?'Retention amount collected and included in the financial summary.':'Retention amount not collected; shown in Cost Breakdown.');
+    const retentionHeldForBudget=p.retentionCollected===true?0:projectRetentionAmount(p);
+    upsertSummaryCard('Remaining Budget',num(t.balanceBeforeRetention??(num(t.balance)+retentionHeldForBudget))-retentionHeldForBudget-cashout,'Project Budget − tax − project costs − uncollected retention − cashout.');
     upsertSummaryCard('Estimated Material Expenses',num(p.estimatedMaterialExpenses),'Estimated material expenses entered in project settings.','estimated');
     upsertSummaryCard('Estimated Equipment Expenses',num(p.estimatedEquipmentExpenses),'Estimated equipment expenses entered in project settings.','estimated');
     upsertSummaryCard('Estimated Manpower',num(p.manpowerBudget),'Estimated manpower budget entered in project settings.','estimated');
@@ -3704,8 +3763,8 @@ body.dark-mode table tbody tr.pending-delete-row:hover > td{background:#5c303a!i
       note.className='estimate-difference '+(difference<0?'negative':'positive');
       note.textContent='Total BOQ − Actual Purchase: '+money(difference);
     }
-    const leftLabels=new Set(['Project Budget','Total BOQ Amount','Amount Payed','Remaining Budget','Estimated Material Expenses','Estimated Equipment Expenses','Estimated Manpower','Estimated Actual Profit','Collected vs Expenses Difference']);
-    const leftOrder=['Project Budget','Total BOQ Amount','Amount Payed','Estimated Material Expenses','Estimated Equipment Expenses','Estimated Manpower','Estimated Actual Profit','Collected vs Expenses Difference','Remaining Budget'];
+    const leftLabels=new Set(['Project Budget','Total BOQ Amount','Amount Payed','Uncollected','Retention Collected','Remaining Budget','Estimated Material Expenses','Estimated Equipment Expenses','Estimated Manpower','Estimated Actual Profit','Collected vs Expenses Difference']);
+    const leftOrder=['Project Budget','Total BOQ Amount','Amount Payed','Uncollected','Retention Collected','Estimated Material Expenses','Estimated Equipment Expenses','Estimated Manpower','Estimated Actual Profit','Collected vs Expenses Difference','Remaining Budget'];
     const section=document.querySelector('.detail-summary');
     if(section&&host.parentElement===section){
       const layout=document.createElement('div'),left=document.createElement('div'),right=document.createElement('div'),leftCards=document.createElement('div'),rightCards=document.createElement('div');
@@ -3715,6 +3774,9 @@ body.dark-mode table tbody tr.pending-delete-row:hover > td{background:#5c303a!i
         'Project Budget':'Project Budget = amount entered in the project record.',
         'Total BOQ Amount':'Total BOQ Amount = sum of Total Cost for BOQ Monitoring items (Qty × Unit Cost).',
         'Amount Payed':'Amount Payed = sum of all payment records for this project.',
+        'Uncollected':'Uncollected = Project Budget − Amount Payed.',
+        'Retention Collected':'Retention Collected = the project retention amount after it is marked collected.',
+        'Uncollected Retention':'Uncollected Retention = the project retention amount not yet marked collected.',
         'Remaining Budget':'Remaining Budget = Project Budget − Tax Amount − Actual Purchase Items − Manpower Expenses − Other Expenses − Total SOP − Cashout Amount − Retention Held − Item-to-Cash Amount − Forward Out + Forward In.',
         'Estimated Material Expenses':'Estimated Material Expenses = estimate entered in project settings.',
         'Estimated Equipment Expenses':'Estimated Equipment Expenses = estimate entered in project settings.',
@@ -3731,11 +3793,11 @@ body.dark-mode table tbody tr.pending-delete-row:hover > td{background:#5c303a!i
         'Total SOP':'Total SOP = sum of all SOP amounts recorded for this project.',
         'Actual Materials Expenses':'Actual Materials Expenses = sum of Qty × Item Cost from purchase records.',
         'Actual Equipment Expenses':'Actual Equipment Expenses = sum of recorded Heavy Equipment expense amounts.',
-        'Total Project Costs':'Total Project Costs = Actual Purchase Items + Manpower Expenses + Other Expenses + Tax Amount + Cashout Amount.'
+        'Total Project Costs':'Total Project Costs = Manpower Expenses + Actual Materials Expenses + Actual Equipment Expenses + Other Expenses + Forward In + Tax Amount + Total Change + Uncollected Retention.'
       };
       items.forEach(item=>{const label=labelOf(item);if(summaryTooltips[label]){item.title=summaryTooltips[label];item.dataset.summaryTooltip=summaryTooltips[label]}});
       leftOrder.forEach(label=>{let item=items.find(node=>labelOf(node)===label);if(item)leftCards.append(item)});
-      const rightOrder=['Manpower Expenses','Actual Materials Expenses','Actual Equipment Expenses','Actual Purchase Items','Other Expenses','Forward In','Forward Out','Tax Amount','Cashout Amount','Total SOP','Total Project Costs'];
+      const rightOrder=['Manpower Expenses','Actual Materials Expenses','Actual Equipment Expenses','Actual Purchase Items','Other Expenses','Forward In','Forward Out','Tax Amount','Cashout Amount','Uncollected Retention','Total SOP','Total Project Costs'];
       rightOrder.forEach(label=>{let item=items.find(node=>labelOf(node)===label);if(item)rightCards.append(item)});
       items.filter(item=>!leftLabels.has(labelOf(item))&&!rightOrder.includes(labelOf(item))&&item!==card).forEach(item=>rightCards.append(item));
       if(card&&rightCards.contains(card))rightCards.append(card);
@@ -5001,6 +5063,33 @@ body.dark-mode table tbody tr.pending-delete-row:hover > td{background:#5c303a!i
   install();
 })();
 </script>
+<script id="kindrich-project-compliance-summary-fallback">
+(function(){
+  const dateText=value=>{let text=String(value||'').trim();if(/^\d{4}-\d{2}-\d{2}$/.test(text)){let [year,month,day]=text.split('-');return month+'/'+day+'/'+year}return text||'Date not set'};
+  const render=()=>{
+    if(typeof page==='undefined'||page!=='detail'||typeof project!=='function'||typeof db==='undefined')return;
+    const current=project(),summary=document.querySelector('.project-summary');if(!current||!summary)return;
+    const refs=new Set([current.id,current.code,current.name].map(value=>String(value??'').trim()).filter(Boolean));
+    const rows=(Array.isArray(db.complianceDocuments)?db.complianceDocuments:[]).filter(row=>[row.project,row.projectId,row.projectCode,row.projectName].some(value=>refs.has(String(value??'').trim())));
+    const checked=rows.filter(row=>row.compliant===true||row.checked===true||row.isCompliant===true||String(row.status||'').toLowerCase()==='completed');
+    let panel=document.getElementById('kindrichCheckedComplianceSummary');
+    if(!panel){panel=document.createElement('div');panel.id='kindrichCheckedComplianceSummary';panel.setAttribute('aria-live','polite');panel.style.cssText='margin-top:12px;padding:10px 12px;border:1px solid var(--line,#2a3b66);border-radius:9px;background:var(--surface,#101d3b);color:var(--ink,#eaf0ff)';const details=summary.querySelector('p');if(details)details.insertAdjacentElement('afterend',panel);else summary.querySelector('.toolbar')?.insertAdjacentElement('afterend',panel)}
+    const contentKey=JSON.stringify([rows.length,checked.map(row=>[row.id,row.documentName||row.name,row.complianceDate||row.date||row.completedAt])]);if(panel.dataset.contentKey===contentKey)return;panel.dataset.contentKey=contentKey;
+    panel.innerHTML='<div style="font-size:13px;font-weight:800;margin-bottom:6px">Documents Compliance</div>'+(checked.length?checked.map(row=>'<div style="font-size:12px;line-height:1.5"><span style="color:#19a974;font-weight:800">✓</span> '+esc(row.documentName||row.name||'Unnamed document')+' - '+esc(dateText(row.complianceDate||row.date||row.completedAt))+'</div>').join(''):'<div style="font-size:12px;opacity:.75">No checked documents</div>');
+    const retentionAmount=typeof projectRetentionAmount==='function'?projectRetentionAmount(current):0,collected=current.retentionCollected===true,leftCards=document.querySelector('.detail-summary-left .cards'),rightCards=document.querySelector('.detail-summary-right .cards');
+    if(leftCards&&rightCards){
+      let uncollectedCard=[...leftCards.children].find(card=>card.querySelector('label')?.textContent.trim()==='Uncollected');
+      if(!uncollectedCard){uncollectedCard=document.createElement('div');uncollectedCard.className='card';const amountCard=[...leftCards.children].find(card=>card.querySelector('label')?.textContent.trim()==='Amount Payed');if(amountCard)amountCard.insertAdjacentElement('afterend',uncollectedCard);else leftCards.append(uncollectedCard)}
+      const uncollectedAmount=num(current.budget)-num(totals(current).payed);if(uncollectedCard.dataset.value!==String(uncollectedAmount)){uncollectedCard.dataset.value=String(uncollectedAmount);uncollectedCard.dataset.projectUncollectedSummary='';uncollectedCard.title='Uncollected = Project Budget − Amount Payed.';uncollectedCard.innerHTML='<label>Uncollected</label><strong class="'+(uncollectedAmount<0?'negative':'positive')+'"><span>'+money(uncollectedAmount)+'</span></strong><small>Project Budget − Amount Payed</small>'}
+      const host=collected?leftCards:rightCards,label=collected?'Retention Collected':'Uncollected Retention',existing=[...host.children].find(card=>card.dataset.retentionPlacement&&card.querySelector('label')?.textContent.trim()===label);
+      if(!existing){[leftCards,rightCards].forEach(item=>[...item.children].filter(card=>['Retention Collected','Uncollected Retention'].includes(card.querySelector('label')?.textContent.trim())).forEach(card=>card.remove()));const card=document.createElement('div');card.className='card';card.dataset.retentionPlacement='';card.title=collected?'Retention amount collected.':'Retention amount not yet collected.';card.innerHTML='<label>'+label+'</label><strong class="'+(collected?'positive':'negative')+'"><span>'+money(retentionAmount)+'</span></strong><small>'+(collected?'Collected retention amount':'Pending retention collection')+'</small>';host.append(card)}
+    }
+  };
+  let timer;const schedule=()=>{clearTimeout(timer);timer=setTimeout(render,40)};
+  const content=document.getElementById('content');if(content)new MutationObserver(schedule).observe(content,{childList:true,subtree:true});
+  document.addEventListener('click',schedule,true);window.addEventListener('load',schedule);schedule();
+})();
+</script>
 </html>
 <script>
 (function(){
@@ -5080,6 +5169,7 @@ body.dark-mode table tbody tr.pending-delete-row:hover > td{background:#5c303a!i
   const baseProjectDetail=detail;
   const countRows=(key,id)=>Array.isArray(db[key])?linked(key,id).length:0;
   const tabCount=(key,id)=>{
+    if(key==='documents')return (db.complianceDocuments||[]).filter(x=>String(x.project??x.projectId??'')===String(id)&&(x.compliant===true||x.checked===true||x.isCompliant===true||String(x.status||'').toLowerCase()==='completed')).length;
     if(key==='purchaseRequest')return (db.canvassing||[]).filter(x=>String(x.project)===String(id)&&x.approvalStatus==='Approved').reduce((sum,x)=>sum+(Array.isArray(x.lines)?x.lines.length:1),0);
     if(key==='purchaseOrder')return (db.purchaseRequests||[]).filter(x=>String(x.project)===String(id)&&x.approvalStatus==='Approved').length;
     if(key==='approval')return (db.canvassing||[]).filter(x=>String(x.project)===String(id)&&x.approvalStatus&&x.approvalStatus!=='Draft').length+(db.purchaseRequests||[]).filter(x=>String(x.project)===String(id)&&x.approvalStatus==='Requested').length+(db.manpowerApprovals||[]).filter(x=>String(x.project)===String(id)&&x.approvalStatus==='Requested').length;
@@ -5089,6 +5179,21 @@ body.dark-mode table tbody tr.pending-delete-row:hover > td{background:#5c303a!i
   const paint=()=>{if(typeof page==='undefined'||page!=='detail')return;document.querySelectorAll('#tabs [data-tab]').forEach(button=>{const count=tabCount(button.dataset.tab,projectId);let badge=button.querySelector('.kindrich-tab-count');if(!badge){badge=document.createElement('span');badge.className='kindrich-tab-count';badge.setAttribute('aria-hidden','true');button.appendChild(badge)}badge.textContent=String(count);button.setAttribute('aria-label',button.textContent.trim()+' records')})};
   detail=function(){const result=baseProjectDetail.apply(this,arguments);paint();return result};
   const style=document.createElement('style');style.textContent='.tab{display:inline-flex!important;align-items:center;gap:7px}.kindrich-tab-count{display:inline-flex;align-items:center;justify-content:center;min-width:20px;height:20px;padding:0 6px;border-radius:999px;background:#eaf2ff;color:#2864b5;border:1px solid #c9dcfb;font-size:10px;font-weight:800;line-height:1}.tab.active .kindrich-tab-count{background:#fff;color:#2864b5;border-color:#fff}.dark-mode .kindrich-tab-count{background:#263b59;color:#bcd7ff;border-color:#3b587e}.dark-mode .tab.active .kindrich-tab-count{background:#1d2c42;color:#d7e7ff;border-color:#5d7fa8}@media(max-width:760px){.kindrich-tab-count{min-width:18px;height:18px;padding:0 5px;font-size:9px}}';document.head.appendChild(style);
+})();
+</script>
+<script id="kindrich-total-project-costs-last">
+(function(){
+  const move=()=>{if(typeof page==='undefined'||page!=='detail')return;const host=document.querySelector('.detail-summary-right .cards'),card=host&&[...host.children].find(item=>item.querySelector('label')?.textContent.trim()==='Total Project Costs');if(host&&card)host.append(card)};
+  const baseDetailForCostOrder=detail;detail=function(){const result=baseDetailForCostOrder.apply(this,arguments);requestAnimationFrame(()=>requestAnimationFrame(move));return result};
+})();
+</script>
+<script id="kindrich-project-list-financial-summary">
+(function(){
+  const projectCost=p=>{const t=totals(p),equipment=linked('heavyEquipment',p.id).filter(row=>!row.deleted).reduce((sum,row)=>sum+num(row.amount),0),change=linked('sop',p.id).filter(row=>!row.deleted).reduce((sum,row)=>sum+num(row.amount),0),retention=p.retentionCollected===true?0:projectRetentionAmount(p);return num(t.labor)+num(t.materials)+equipment+num(t.other)+num(t.forwardedIn)+num(t.tax)+change+retention};
+  const remaining=p=>{const t=totals(p),retention=p.retentionCollected===true?0:projectRetentionAmount(p),cashout=(db.itemConversions||[]).filter(row=>!row.deleted&&String(row.project)===String(p.id)&&row.conversionType==='cash').reduce((sum,row)=>sum+Math.max(0,num(row.entityAmount??row.conversionAmount)),0);return num(t.balanceBeforeRetention??(num(t.balance)+retention))-retention-cashout};
+  const refresh=()=>{if(typeof page==='undefined'||page!=='projects')return;document.querySelectorAll('#projectCards .project-card').forEach(card=>{const id=card.querySelector('[data-project]')?.dataset.project,p=(db.projects||[]).find(row=>String(row.id)===String(id)),stats=card.querySelector('.project-card-stats');if(!p||!stats)return;let cost=stats.querySelector('[data-project-card-total-cost]');if(!cost){cost=document.createElement('div');cost.dataset.projectCardTotalCost='';stats.append(cost)}cost.innerHTML='<span>Total Project Costs</span><b>'+money(projectCost(p))+'</b>';let remainingStat=[...stats.children].find(item=>item.querySelector('span')?.textContent.trim()==='Remaining');const value=remainingStat?.querySelector('b');if(value){const amount=remaining(p);value.textContent=money(amount);value.className=amount<0?'negative':'positive'}})};
+  const baseProjectListForFinancialSummary=projectList;projectList=function(){const result=baseProjectListForFinancialSummary.apply(this,arguments);requestAnimationFrame(refresh);return result};
+  if(typeof page!=='undefined'&&page==='projects')requestAnimationFrame(refresh);
 })();
 </script>
 
