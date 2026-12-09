@@ -1,23 +1,49 @@
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
+    function approvedUser() {
+      return request.auth != null
+        && exists(/databases/$(database)/documents/authorizedUsers/$(request.auth.uid))
+        && get(/databases/$(database)/documents/authorizedUsers/$(request.auth.uid)).data.active == true;
+    }
+    function approvedAdmin() {
+      return approvedUser()
+        && get(/databases/$(database)/documents/authorizedUsers/$(request.auth.uid)).data.admin == true;
+    }
     match /workspaces/main {
-      allow read, write: if request.auth != null;
+      allow read, write: if false;
+    }
+    match /sharedData/{field} {
+      allow read: if request.auth != null;
+      allow write: if approvedUser();
     }
     match /projects/{projectId} {
-      allow read, write: if request.auth != null;
+      allow read: if request.auth != null;
+      allow write: if approvedUser();
     }
     match /users/{userId} {
-      allow read, write: if request.auth != null;
+      allow read: if request.auth != null;
+      allow write: if approvedUser();
     }
     match /logs/{logId} {
-      allow read, write: if request.auth != null;
+      allow read: if request.auth != null;
+      allow write: if approvedUser();
     }
     match /plannerEvents/{eventId} {
-      allow read, write: if request.auth != null;
+      allow read: if request.auth != null;
+      allow write: if approvedUser();
     }
     match /settings/expenseCategories {
-      allow read, write: if request.auth != null;
+      allow read: if request.auth != null;
+      allow write: if approvedUser();
+    }
+    match /authorizedUsers/{uid} {
+      allow read: if approvedUser();
+      allow create, update: if approvedAdmin()
+        && request.resource.data.userId is string
+        && request.resource.data.active is bool
+        && request.resource.data.admin is bool;
+      allow delete: if false;
     }
     match /{document=**} {
       allow read, write: if false;

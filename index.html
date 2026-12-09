@@ -31,14 +31,13 @@
     function hideSaveOverlay(delay){clearTimeout(saveOverlayHideTimer);saveOverlayHideTimer=setTimeout(()=>{let element=document.getElementById('kindrichLoadingOverlay');if(element&&!pendingSaves){element.classList.remove('show');element.setAttribute('aria-busy','false')}},delay||0)}
     function saveIndicator(){let element=document.getElementById('kindrichSaveIndicator');if(element)return element;element=document.createElement('div');element.id='kindrichSaveIndicator';element.setAttribute('aria-live','polite');element.setAttribute('aria-busy','true');element.innerHTML='<span class="loading-spinner" aria-hidden="true"></span><span>Saving...</span>';(document.body||document.documentElement).appendChild(element);return element}
     function setSaveIndicator(state,message,delay){let element=saveIndicator();clearTimeout(saveHideTimer);element.className='show '+state;element.querySelector('span:last-child').textContent=message;element.title=state==='error'?'Click to retry pending saves':'';element.setAttribute('aria-busy',state==='saving'?'true':'false');if(delay)saveHideTimer=setTimeout(()=>{if(!pendingSaves)element.classList.remove('show')},delay)}
-    window.kindrichLoadingStart=function(message){if(/^Saving/i.test(message||'')){pendingSaves++;showSaveOverlay('Saving data...');setSaveIndicator('saving','Saving...',0);return}pending++;let element=overlay();element.querySelector('[data-loading-message]').textContent=message||'Loading data...';element.classList.add('show');element.setAttribute('aria-busy','true')};
+    window.kindrichLoadingStart=function(message){if(/^Saving/i.test(message||'')){pendingSaves++;setSaveIndicator('saving','Saving...',0);return}pending++;let element=overlay();element.querySelector('[data-loading-message]').textContent=message||'Loading data...';element.classList.add('show');element.setAttribute('aria-busy','true')};
     window.kindrichLoadingEnd=function(kind){if(kind==='save'){pendingSaves=Math.max(0,pendingSaves-1);let element=document.getElementById('kindrichSaveIndicator');if(!pendingSaves&&element){if(element.classList.contains('success')||element.classList.contains('error'))saveHideTimer=setTimeout(()=>element.classList.remove('show'),1800);else element.classList.remove('show')}if(!pendingSaves)hideSaveOverlay(250);return}pending=Math.max(0,pending-1);if(!pending){let element=document.getElementById('kindrichLoadingOverlay');if(element){element.classList.remove('show');element.setAttribute('aria-busy','false')}}};
-    window.kindrichSaveQueued=function(count){showSaveOverlay(count>1?'Saving data... '+count+' queued':'Saving data...');setSaveIndicator('saving',count>1?'Saving... '+count+' queued':'Saving...',0)};
+    window.kindrichSaveQueued=function(count){setSaveIndicator('saving',count>1?'Saving... '+count+' queued':'Saving...',0)};
     window.kindrichSaveSuccess=function(){setSaveIndicator('success','Saved',1800);hideSaveOverlay(500)};
     window.kindrichSaveFailure=function(){setSaveIndicator('error','Save failed — retrying',4500);hideSaveOverlay(0)};
   })();
 </script>
-
 <script id="kindrich-purchase-outbox">
 (function(){
   'use strict';
@@ -334,7 +333,7 @@ html{background:var(--bg)}body{background:radial-gradient(circle at 74% -10%,rgb
 <script src="https://cdn.jsdelivr.net/npm/jszip@3.10.1/dist/jszip.min.js"></script>
 
 <script>
-const KINDRICH_APP_VERSION='2026.12.09.14';
+const KINDRICH_APP_VERSION='2026.12.09.15';
 const appVersionElement=document.getElementById('appVersion');
 if(appVersionElement)appVersionElement.textContent=KINDRICH_APP_VERSION;
 const localDate=d=>{let x=d instanceof Date?d:new Date(d);return `${x.getFullYear()}-${String(x.getMonth()+1).padStart(2,'0')}-${String(x.getDate()).padStart(2,'0')}`},todayLocal=()=>localDate(new Date()),$=id=>document.getElementById(id),num=n=>{let v=String(n??'').replace(/[^0-9.-]/g,'');return Number(v)||0},money=n=>'₱'+num(n).toLocaleString('en-PH',{minimumFractionDigits:2,maximumFractionDigits:2}),preciseMoney=n=>'₱'+num(n).toLocaleString('en-PH',{minimumFractionDigits:0,maximumFractionDigits:15}),esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])),formatMoneyValue=v=>{let s=String(v??'').replace(/[^0-9.]/g,''),parts=s.split('.'),whole=parts.shift()||'';whole=whole.replace(/^0+(?=\d)/,'').replace(/\B(?=(\d{3})+(?!\d))/g,',');return whole+(parts.length?'.'+parts.join('').slice(0,2):'')},formatPreciseMoneyValue=v=>{let s=String(v??'').replace(/,/g,'').replace(/[^0-9.-]/g,''),negative=s.startsWith('-'),clean=s.replace(/-/g,''),parts=clean.split('.'),whole=(parts.shift()||'').replace(/^0+(?=\d)/,'').replace(/\B(?=(\d{3})+(?!\d))/g,','),dec=parts.join('').replace(/[^0-9]/g,'');return (negative?'-':'')+whole+(dec?'.'+dec:'')},moneyInputValue=v=>num(v)?formatMoneyValue(num(v).toFixed(2)):'',preciseMoneyInputValue=v=>v===undefined||v===null||v===''?'':formatPreciseMoneyValue(String(v)),isMoneyField=(key,label='')=>/(amount|budget|cost|rate|mc|price|retention)/i.test(key+' '+label)&&!/percent|qty|quantity|days|extension|duration/i.test(key+' '+label),bindMoneyInputs=(root=document)=>root.querySelectorAll('[data-money]').forEach(el=>{if(el.dataset.moneyBound)return;el.dataset.moneyBound='1';let precise=el.name==='unitCost'||el.dataset.preciseMoney,clean=(preserve=false)=>{let raw=String(el.value??''),trailing=/\.$/.test(raw),formatted=precise?formatPreciseMoneyValue(raw):formatMoneyValue(raw);el.value=preserve&&precise&&trailing&&!formatted.endsWith('.')?formatted+'.':formatted};el.addEventListener('input',()=>clean(true));el.addEventListener('blur',()=>clean());clean()}),bindPreciseMoneyInputs=(root=document)=>root.querySelectorAll('[data-precise-money]').forEach(el=>{if(el.dataset.preciseMoneyBound)return;el.dataset.preciseMoneyBound='1';let clean=(preserve=false)=>{let raw=String(el.value??''),trailing=/\.$/.test(raw),formatted=formatPreciseMoneyValue(raw);el.value=preserve&&trailing&&!formatted.endsWith('.')?formatted+'.':formatted};el.addEventListener('input',()=>clean(true));el.addEventListener('blur',()=>clean());clean()}),uid=()=>crypto.randomUUID?crypto.randomUUID():String(Date.now()+Math.random());
@@ -676,11 +675,16 @@ window.firebaseVerifyEmailPassword=async(email,password)=>{
 };
 setPersistence(firebaseAuth, browserLocalPersistence).catch(error => console.warn("Firebase Auth persistence setup failed", error));
 window.firebaseSignIn = (email,password) => signInWithEmailAndPassword(firebaseAuth,email,password);
+window.firebaseLegacySignIn = async (email,userId,password) => {
+  const bytes=new TextEncoder().encode(String(userId)+'\0'+String(password));
+  const digest=await crypto.subtle.digest('SHA-256',bytes);
+  const derived=[...new Uint8Array(digest)].map(value=>value.toString(16).padStart(2,'0')).join('');
+  return signInWithEmailAndPassword(firebaseAuth,email,derived);
+};
 window.firebaseEnroll = (email,password) => createUserWithEmailAndPassword(firebaseAuth,email,password);
 window.firebaseSignOut = () => signOut(firebaseAuth);
 window.firebaseResetPassword = email => sendPasswordResetEmail(firebaseAuth,email);
-signInAnonymously(firebaseAuth).catch(error => console.warn("Firebase anonymous authentication setup failed", error));
-onAuthStateChanged(firebaseAuth,user => { window.firebaseAuthUser = user || null; window.firebaseAuthReady = true; if(window.applyFirebaseAuthUser)window.applyFirebaseAuthUser(user || null); if(user)startFirestoreListeners(); });
+onAuthStateChanged(firebaseAuth,user => { window.firebaseAuthUser = user || null; window.firebaseAuthReady = true; if(window.applyFirebaseAuthUser)window.applyFirebaseAuthUser(user || null); if(user)startFirestoreListeners(); else signInAnonymously(firebaseAuth).catch(error => console.warn("Firebase anonymous authentication setup failed", error)); });
 let firestore;
 try {
   firestore = initializeFirestore(firebaseApp, {localCache: persistentLocalCache({tabManager: persistentMultipleTabManager()})});
@@ -688,7 +692,13 @@ try {
   console.warn("Persistent Firestore cache unavailable; using the default client cache.", error);
   firestore = getFirestore(firebaseApp);
 }
-const workspaceRef = doc(firestore, "workspaces", "main");
+const sharedDataRef = collection(firestore, "sharedData");
+const sharedFieldRef = key => doc(firestore, "sharedData", key);
+function sharedDataSnapshot(snapshot){
+  const fields={__projectCollectionsSplit:true};
+  snapshot.docs.forEach(item=>{if(item.id!=='__ready')fields[item.id]=item.data().value});
+  return {exists:()=>true,data:()=>fields,metadata:snapshot.metadata};
+}
 const plannerEventsRef = collection(firestore, "plannerEvents");
 // Add or replace exactly one purchase inside the project document. The
 // transaction reads the latest server bundle first, so another device adding
@@ -717,10 +727,10 @@ window.persistProjectRecordPatch = async (projectId,key,record) => {
 };
 window.persistWorkspaceRecordPatch = async (key,record) => {
   if(!key||!record?.id)return;
-  return trackedWrite('workspaces/main:'+key+':'+String(record.id),()=>runTransaction(firestore,async transaction=>{
-    const snapshot=await transaction.get(workspaceRef),current=snapshot.exists()?snapshot.data():{},rows=Array.isArray(current[key])?current[key].slice():[],index=rows.findIndex(item=>String(item?.id)===String(record.id));
+  return trackedWrite('sharedData/'+key+':'+String(record.id),()=>runTransaction(firestore,async transaction=>{
+    const snapshot=await transaction.get(sharedFieldRef(key)),rows=Array.isArray(snapshot.data()?.value)?snapshot.data().value.slice():[],index=rows.findIndex(item=>String(item?.id)===String(record.id));
     if(index<0)rows.push({...record});else rows[index]={...rows[index],...record};
-    transaction.set(workspaceRef,{[key]:rows,updatedAt:serverTimestamp()},{merge:true});
+    transaction.set(sharedFieldRef(key),{value:rows,updatedAt:serverTimestamp()},{merge:true});
   }));
 };
 const adsenseScriptId = "kindrich-adsense-loader";
@@ -757,7 +767,12 @@ async function drainFirestoreWriteQueue(){if(firestoreWriteActive)return;firesto
 function queuedFirestoreWrite(key,operation){return new Promise((resolve,reject)=>{firestoreWriteQueue.push({key,operation,resolve,reject,attempt:0});window.kindrichSaveQueued?.(firestoreWriteQueue.length);drainFirestoreWriteQueue()})}
 async function trackedRead(key,operation){const started=performance.now();window.kindrichLoadingStart?.('Loading data...');try{const result=await operation();diagnosticQuery(key,'read',started,result?.docs?.length||1);return result}catch(error){diagnosticQuery(key,'read',started);if(diagnosticsEnabled)console.warn('[Firestore] read failed',key,error);throw error}finally{window.kindrichLoadingEnd?.('read')}}
 async function trackedWrite(key,operation){const started=performance.now();window.kindrichLoadingStart?.('Saving data...');firestoreDiagnostics.writes++;const entry=firestoreDiagnostics.queries[key]||{readCalls:0,documentsRead:0,writeAttempts:0,failures:0,lastMs:0};entry.writeAttempts++;firestoreDiagnostics.queries[key]=entry;try{const result=await queuedFirestoreWrite(key,operation);entry.lastMs=Math.round(performance.now()-started);if(diagnosticsEnabled)console.debug('[Firestore] write',key,{durationMs:entry.lastMs});return result}catch(error){firestoreDiagnostics.writeFailures++;entry.failures++;if(diagnosticsEnabled)console.warn('[Firestore] write failed',key,error);throw error}finally{window.kindrichLoadingEnd?.('save')}}
- function trackedSnapshot(key,reference,onNext,onError){firestoreDiagnostics.listeners++;const unsubscribe=onSnapshot(reference,snapshot=>{window.realtimeStatus='live';window.updateRealtimeIndicator?.();firestoreDiagnostics.listenerEvents++;const count=snapshot.size||(!snapshot.exists?0:1);diagnosticQuery(key,'read',performance.now(),count);if(diagnosticsEnabled)console.debug('[Firestore] listener event',key,{exists:snapshot.exists(),documents:count});onNext(snapshot)},error=>{if(!navigator.onLine)window.realtimeStatus='offline';window.updateRealtimeIndicator?.();onError?.(error)});return ()=>{firestoreDiagnostics.listeners=Math.max(0,firestoreDiagnostics.listeners-1);unsubscribe()}}
+window.authorizeFirebaseUser = user => {
+  if(!user?.id||!user?.authUid)throw new Error('User identity is missing.');
+  const payload={userId:String(user.id),active:!['Disabled','Rejected'].includes(user.status),admin:['admin','superadmin'].includes(user.role)};
+  return trackedWrite('authorizedUsers/'+user.authUid,()=>setDoc(doc(firestore,'authorizedUsers',user.authUid),payload,{merge:true}));
+};
+ function trackedSnapshot(key,reference,onNext,onError){firestoreDiagnostics.listeners++;const unsubscribe=onSnapshot(reference,snapshot=>{window.realtimeStatus='live';window.updateRealtimeIndicator?.();firestoreDiagnostics.listenerEvents++;const count=typeof snapshot.size==='number'?snapshot.size:snapshot.exists()?1:0;diagnosticQuery(key,'read',performance.now(),count);if(diagnosticsEnabled)console.debug('[Firestore] listener event',key,{documents:count});onNext(snapshot)},error=>{if(!navigator.onLine)window.realtimeStatus='offline';window.updateRealtimeIndicator?.();onError?.(error)});return ()=>{firestoreDiagnostics.listeners=Math.max(0,firestoreDiagnostics.listeners-1);unsubscribe()}}
 if(diagnosticsEnabled)window.getFirestoreDiagnostics=()=>JSON.parse(JSON.stringify({...firestoreDiagnostics,activeListeners:firestoreDiagnostics.listeners}));
 function backupJson(value){return JSON.stringify(value || {}, (key, item) => item && typeof item.toDate === "function" ? item.toDate().toISOString() : item, 2)}
 window.downloadFirebaseBackup = async () => {
@@ -768,12 +783,19 @@ window.downloadFirebaseBackup = async () => {
     trackedRead("backup:logs",()=>getDocs(collection(firestore, "logs"))),
     trackedRead("backup:plannerEvents",()=>getDocs(plannerEventsRef))
   ]);
-  const workspaceSnap = await trackedRead("backup:workspace",()=>getDoc(workspaceRef));
+  const sharedSnap = await trackedRead("backup:sharedData",()=>getDocs(sharedDataRef));
+  const sharedWorkspace=sharedDataSnapshot(sharedSnap).data();
+  sharedWorkspace.projects=projectsSnap.docs.map(item=>({id:item.id,...item.data()}));
+  projectDocumentCollections.forEach(key=>{
+    sharedWorkspace[key]=projectsSnap.docs.flatMap(item=>(Array.isArray(item.data()[key])?item.data()[key]:[]).map(record=>({...record,project:record.project||record.projectId||item.id})));
+  });
+  sharedWorkspace.users=usersSnap.docs.map(item=>({id:item.id,...item.data()}));
+  sharedWorkspace.logs=logsSnap.docs.map(item=>({id:item.id,...item.data()}));
   const zip = new window.JSZip();
   const fetchedAt = new Date().toISOString();
-  zip.file("manifest.json", backupJson({format:"kindrich-firebase-backup",version:2,source:"Firebase Firestore",projectId:firebaseConfig.projectId,fetchedAt,collections:["workspaces/main","projects","users","logs","plannerEvents"],counts:{projects:projectsSnap.size,users:usersSnap.size,logs:logsSnap.size,plannerEvents:plannerSnap.size}}));
-  zip.file("firestore/workspaces/main.json", backupJson(workspaceSnap.exists() ? workspaceSnap.data() : {}));
-  [["projects",projectsSnap],["users",usersSnap],["logs",logsSnap],["plannerEvents",plannerSnap]].forEach(([name,snapshot]) => {
+  zip.file("manifest.json", backupJson({format:"kindrich-firebase-backup",version:3,source:"Firebase Firestore",projectId:firebaseConfig.projectId,fetchedAt,collections:["sharedData","projects","users","logs","plannerEvents"],counts:{sharedData:sharedSnap.size,projects:projectsSnap.size,users:usersSnap.size,logs:logsSnap.size,plannerEvents:plannerSnap.size}}));
+  zip.file("firestore/workspaces/main.json", backupJson(sharedWorkspace));
+  [["sharedData",sharedSnap],["projects",projectsSnap],["users",usersSnap],["logs",logsSnap],["plannerEvents",plannerSnap]].forEach(([name,snapshot]) => {
     snapshot.forEach(item => zip.file(`firestore/${name}/${item.id}.json`, backupJson({id:item.id,...item.data()})));
   });
   const blob = await zip.generateAsync({type:"blob",compression:"DEFLATE"});
@@ -910,10 +932,17 @@ function cleanWorkspace(workspace){
   const copy = JSON.parse(JSON.stringify(workspace || {}));
   delete copy.updatedAt;
   delete copy.activeUser;
+  if(Array.isArray(copy.projects))copy.projects=copy.projects.map(projectMetadata);
   if(Array.isArray(copy.users))copy.users=copy.users.map(user=>{if(!user?.authUid)return user;let safe={...user};delete safe.password;return safe});
   return copy;
 }
-const projectDocumentCollections=new Set(['items','purchases','manpower','manpowerApprovals','expenses','canvassing','forwarded','vouchering','payed','deliveries','heavyEquipment','itemConversions','purchaseRequests','savedRfqs','warranties','sop','generatedExpenses','complianceDocuments']);
+// Project records live in projects/{id}; each shared field has its own document.
+const projectDocumentCollections=new Set(['items','purchases','manpower','manpowerApprovals','expenses','canvassing','forwarded','vouchering','payed','deliveries','heavyEquipment','itemConversions','purchaseRequests','savedRfqs','warranties','sop','complianceDocuments']);
+function projectMetadata(project){const metadata={...project};Object.keys(metadata).forEach(key=>{if(Array.isArray(metadata[key]))delete metadata[key]});return metadata}
+// The merged workspace may contain legacy rows that are absent from the
+// project document. Track the actual project-document payload separately so
+// those rows are still backfilled.
+const lastProjectDocumentFingerprints=new Map();
 function projectReferenceValues(project){return [project?.id,project?.code,project?.name].map(value=>String(value??'').trim()).filter(Boolean)}
 function recordBelongsToProject(record,project){const refs=projectReferenceValues(project);return [record?.project,record?.projectId,record?.projectCode,record?.projectName].some(value=>refs.includes(String(value??'').trim()))}
 function workspaceMainValue(key,value,workspace){
@@ -933,18 +962,18 @@ function documentFingerprint(value){
 }
 function projectBundle(workspace, project){
   const projectId = project.id;
-  const projectKeys=['items','purchases','manpower','manpowerApprovals','expenses','canvassing','forwarded','vouchering','payed','deliveries','heavyEquipment','itemConversions','purchaseRequests','savedRfqs','warranties','sop','generatedExpenses','complianceDocuments'];
-  const bundle={...project};
+  const projectKeys=[...projectDocumentCollections];
+  const bundle=projectMetadata(project);
   projectKeys.forEach(key=>{bundle[key]=(workspace[key]||[]).filter(x=>recordBelongsToProject(x,project))});
   bundle.updatedAt=serverTimestamp();
   return bundle;
 }
 function saveProjectDocuments(workspace,force=false){
   const projects = (Array.isArray(workspace?.projects) ? workspace.projects : []).filter(project => project?.id);
-  const projectKeys=['items','purchases','manpower','manpowerApprovals','expenses','canvassing','forwarded','vouchering','payed','deliveries','heavyEquipment','itemConversions','purchaseRequests','savedRfqs','warranties','sop','generatedExpenses','complianceDocuments'];
+  const projectKeys=[...projectDocumentCollections];
   // Build the project bundles in one pass. The previous implementation ran a
   // full filter over every collection for every project on each save.
-  const bundles=new Map(projects.map(project=>[String(project.id),{...project,...Object.fromEntries(projectKeys.map(key=>[key,[]]))}]));
+  const bundles=new Map(projects.map(project=>[String(project.id),{...projectMetadata(project),...Object.fromEntries(projectKeys.map(key=>[key,[]]))}]));
   const referenceToProject=new Map();
   projects.forEach(project=>projectReferenceValues(project).forEach(reference=>referenceToProject.set(reference,String(project.id))));
   projectKeys.forEach(key=>{
@@ -961,7 +990,7 @@ function saveProjectDocuments(workspace,force=false){
   // Firestore allows up to 500 writes per batch. Keep chunks smaller to leave
   // room for future project metadata and avoid serializing one write per card.
   const chunks=[];for(let i=0;i<changed.length;i+=200)chunks.push(changed.slice(i,i+200));
-  return Promise.all(chunks.map((chunk,index)=>trackedWrite('projects:batch:'+index,()=>{const batch=writeBatch(firestore);chunk.forEach(entry=>batch.set(doc(firestore,'projects',entry.project.id),entry.bundle,{merge:true}));return batch.commit()}).then(()=>chunk.forEach(entry=>lastDocumentFingerprints.projects.set(entry.project.id,entry.fingerprint)))))
+  return Promise.all(chunks.map((chunk,index)=>trackedWrite('projects:batch:'+index,()=>{const batch=writeBatch(firestore);chunk.forEach(entry=>batch.set(doc(firestore,'projects',entry.project.id),entry.bundle,{merge:true}));return batch.commit()}).then(()=>chunk.forEach(entry=>{lastProjectDocumentFingerprints.set(String(entry.project.id),entry.fingerprint);lastDocumentFingerprints.projects.set(entry.project.id,entry.fingerprint)}))))
 }
 function saveUserDocuments(workspace){
   const roles = Array.isArray(workspace?.roles) ? workspace.roles : [];
@@ -1007,7 +1036,7 @@ window.saveWorkspaceToFirebase = workspace => {
   window.kindrichOptimisticWorkspaceKeys=optimisticWorkspaceKeys;
   persistOfflineWorkspace(pendingWorkspace).catch(()=>{});
   clearTimeout(window.kindrichSaveTimer);
-  window.kindrichSaveTimer = setTimeout(flushWorkspaceSave, 700);
+  window.kindrichSaveTimer = setTimeout(flushWorkspaceSave, 250);
 };
 window.persistFirebaseWorkspaceNow = async workspace => {
   if (applyingRemote) return;
@@ -1032,18 +1061,18 @@ async function flushWorkspaceSave(){
   if(!changedKeys.length){lastWorkspaceFingerprint=fingerprint;if(pendingWorkspace)window.kindrichSaveTimer=setTimeout(flushWorkspaceSave,700);return}
   saveInFlight=true;
   try{
-    // Project records live in their own documents. Save those documents first,
-    // then remove the old large array fields from workspaces/main so it cannot
-    // exceed Firestore's 1 MiB document limit.
+    // Save project bundles before shared fields so a new project is visible
+    // with its records on other devices.
     const projectDataChanged=changedKeys.includes('projects')||changedKeys.some(key=>projectDocumentCollections.has(key));
     await Promise.all([
       projectDataChanged?saveProjectDocuments(clean):Promise.resolve(),
       changedKeys.includes('users')||changedKeys.includes('roles')?saveUserDocuments(clean):Promise.resolve(),
       changedKeys.includes('logs')?saveLogDocuments(clean):Promise.resolve()
     ]);
-    const changed=Object.fromEntries(changedKeys.map(key=>[key,projectDocumentCollections.has(key)?deleteField():workspaceMainValue(key,clean[key],clean)]));
-    changed.__projectCollectionsSplit=true;
-    await trackedWrite('workspaces/main',()=>setDoc(workspaceRef,{...changed,updatedAt:serverTimestamp()},{merge:true}));
+    const sharedKeys=changedKeys.filter(key=>key!=='projects'&&!projectDocumentCollections.has(key)&&key!=='__projectCollectionsSplit');
+    for(const key of sharedKeys){
+      await trackedWrite('sharedData/'+key,()=>setDoc(sharedFieldRef(key),{value:clean[key]??null,updatedAt:serverTimestamp()},{merge:true}));
+    }
     changedKeys.forEach(key=>lastWorkspaceFields.set(key,documentFingerprint(clean[key])));
     lastWorkspaceFingerprint=fingerprint;
     window.kindrichWorkspaceSplitReady=true;
@@ -1052,7 +1081,7 @@ async function flushWorkspaceSave(){
     window.kindrichSaveSuccess?.();
   }catch(err){pendingWorkspace=clean;window.setFirebaseSyncStatus?.('error','Save failed');window.kindrichSaveFailure?.();console.warn("Workspace save failed",err)}finally{
     saveInFlight=false;
-    if(pendingWorkspace){clearTimeout(window.kindrichSaveTimer);window.kindrichSaveTimer=setTimeout(flushWorkspaceSave,700)}
+    if(pendingWorkspace){clearTimeout(window.kindrichSaveTimer);window.kindrichSaveTimer=setTimeout(flushWorkspaceSave,250)}
   }
 }
 window.flushWorkspaceSave=flushWorkspaceSave;
@@ -1064,23 +1093,23 @@ window.saveCategoryToFirebase = () => {
   if (window.getWorkspaceData) window.saveWorkspaceToFirebase(window.getWorkspaceData());
 };
 window.saveRolesToFirebase = roles => {
-  if (!Array.isArray(roles)||!workspaceRef) return Promise.resolve();
+  if (!Array.isArray(roles)) return Promise.resolve();
   const payload=JSON.parse(JSON.stringify(roles));
-  return trackedWrite('workspaces/main:roles',()=>setDoc(workspaceRef,{roles:payload,updatedAt:serverTimestamp()},{merge:true}));
+  return trackedWrite('sharedData/roles',()=>setDoc(sharedFieldRef('roles'),{value:payload,updatedAt:serverTimestamp()},{merge:true}));
 };
 let projectDocumentRows=[],projectDocumentsListenerStarted=false,projectDocumentsLoaded=false,latestWorkspaceSnapshot=null,projectDocumentsReadyResolve=()=>{};
 const projectDocumentsReady=new Promise(resolve=>{projectDocumentsReadyResolve=resolve});
-function mergeProjectDocuments(workspace){let nested=['items','purchases','manpower','manpowerApprovals','expenses','canvassing','forwarded','vouchering','payed','deliveries','heavyEquipment','itemConversions','purchaseRequests','savedRfqs','warranties','sop','generatedExpenses','complianceDocuments'],rows=projectDocumentRows.map(x=>({id:x.id,data:x.data||{}}));if(!rows.length)return workspace;let projectRows=rows.map(({id,data})=>{let project={...data};nested.forEach(key=>delete project[key]);return {...project,id:project.id||id}}),merge=(current,incoming)=>{let result=Array.isArray(current)?[...current]:[],byId=new Map(result.map((x,i)=>[x?.id,i]));incoming.forEach(x=>{if(!x)return;let index=x.id&&byId.get(x.id);if(index===undefined){result.push(x);if(x.id)byId.set(x.id,result.length-1);return}let existing=result[index];Object.keys(x).forEach(key=>{if((existing[key]===undefined||existing[key]===null||existing[key]==='')&&x[key]!==undefined&&x[key]!==null&&x[key]!=='')existing[key]=x[key]})});return result};workspace.projects=merge(workspace.projects,projectRows);nested.forEach(key=>{let incoming=rows.flatMap(({id,data})=>{let projectKey=data.id||id;return Array.isArray(data[key])?data[key].map(record=>({...record,project:record.project||record.projectId||projectKey})):[]});workspace[key]=merge(workspace[key],incoming)});return workspace}
+function mergeProjectDocuments(workspace){let nested=[...projectDocumentCollections],rows=projectDocumentRows.map(x=>({id:x.id,data:x.data||{}}));if(!rows.length)return workspace;let projectRows=rows.map(({id,data})=>{let project={...data};nested.forEach(key=>delete project[key]);return {...project,id:project.id||id}}),merge=(current,incoming)=>{let result=Array.isArray(current)?[...current]:[],byId=new Map(result.map((x,i)=>[x?.id,i]));incoming.forEach(x=>{if(!x)return;let index=x.id&&byId.get(x.id);if(index===undefined){result.push(x);if(x.id)byId.set(x.id,result.length-1);return}let existing=result[index];Object.keys(x).forEach(key=>{if((existing[key]===undefined||existing[key]===null||existing[key]==='')&&x[key]!==undefined&&x[key]!==null&&x[key]!=='')existing[key]=x[key]})});return result};workspace.projects=merge(workspace.projects,projectRows);nested.forEach(key=>{let incoming=rows.flatMap(({id,data})=>{let projectKey=data.id||id;return Array.isArray(data[key])?data[key].map(record=>({...record,project:record.project||record.projectId||projectKey})):[]});workspace[key]=merge(workspace[key],incoming)});return workspace}
 // A project document is authoritative for the project-scoped arrays it actually
 // contains. Reconcile removals as well as additions; otherwise an approved
 // deletion can be resurrected by the legacy workspace snapshot on refresh.
 const baseMergeProjectDocuments=mergeProjectDocuments;
 mergeProjectDocuments=function(workspace){
-  const merged=baseMergeProjectDocuments(workspace),nested=['items','purchases','manpower','manpowerApprovals','expenses','canvassing','forwarded','vouchering','payed','deliveries','heavyEquipment','itemConversions','purchaseRequests','savedRfqs','warranties','sop','generatedExpenses','complianceDocuments'];
+  const merged=baseMergeProjectDocuments(workspace),nested=[...projectDocumentCollections];
   projectDocumentRows.forEach(({id,data})=>{
     const projectKey=String(data?.id||id||'');
     if(!projectKey)return;
-    const incomingProject={...data,id:data?.id||id};
+    const incomingProject={...projectMetadata(data),id:data?.id||id};
     merged.projects=(merged.projects||[]).map(project=>String(project?.id||'')===projectKey?{...project,...incomingProject}:project);
     nested.forEach(key=>{
       if(!Object.prototype.hasOwnProperty.call(data||{},key)||!Array.isArray(data[key]))return;
@@ -1105,22 +1134,31 @@ function primeDocumentFingerprints(workspace){
   (workspace.logs||[]).forEach(item=>lastDocumentFingerprints.logs.set(item.id,documentFingerprint(item)));
 }
 async function migrateCurrentProjectsToCollection(workspace){
-  const migrationKey='kindrich-projects-collection-migration-v1';
-  if(localStorage.getItem(migrationKey)==='complete')return;
-  const projects=Array.isArray(workspace?.projects)?workspace.projects.filter(project=>project?.id):[];
-  if(!projects.length)return;
+  const migrationKey='kindrich-projects-collection-migration-v3';
+  if(localStorage.getItem(migrationKey)==='complete')return true;
+  const cached=mergeCachedWorkspaceSources([workspace,await readLatestLocalWorkspaceCache(),(await readOfflineWorkspace())?.workspace])||workspace;
+  const projects=Array.isArray(cached?.projects)?cached.projects.filter(project=>project?.id):[];
+  if(!projects.length)return true;
   try{
-    // Write the migration sequentially. Enqueuing every project at once makes a
-    // refresh show hundreds of queued saves and creates unnecessary pressure on
-    // the browser/network, while still preserving every project document.
     for(const project of projects){
-      const bundle=projectBundle(workspace,project),fingerprint=documentFingerprint(bundle);
-      if(lastDocumentFingerprints.projects.get(project.id)===fingerprint)continue;
-      await trackedWrite('projects/'+project.id,()=>setDoc(doc(firestore,'projects',project.id),bundle,{merge:true}));
-      lastDocumentFingerprints.projects.set(project.id,fingerprint);
+      const projectId=String(project.id),ref=doc(firestore,'projects',projectId),bundle=projectBundle(cached,project);
+      // Backfill is a background repair, not a foreground form save. Using the
+      // queue directly keeps the blocking “Saving data...” dialog closed.
+      await queuedFirestoreWrite('projects/'+projectId+':backfill',()=>runTransaction(firestore,async transaction=>{
+        const snapshot=await transaction.get(ref),latest=snapshot.exists()?snapshot.data()||{}:{};
+        if(!snapshot.exists()){transaction.set(ref,bundle,{merge:true});return}
+        const patch=projectMetadata(project),keys=[...projectDocumentCollections];
+        keys.forEach(key=>{
+          const localRows=Array.isArray(bundle[key])?bundle[key].filter(row=>row?.id):[],remoteRows=Array.isArray(latest[key])?latest[key]:[],ids=new Set(remoteRows.map(row=>String(row?.id||'')));
+          const missing=localRows.filter(row=>!ids.has(String(row.id)));
+          if(missing.length)patch[key]=[...remoteRows,...missing];
+        });
+        if(Object.keys(patch).length>1)transaction.set(ref,{...patch,updatedAt:serverTimestamp()},{merge:true});
+      }));
     }
     localStorage.setItem(migrationKey,'complete');
-  }catch(error){console.warn('Project collection migration failed',error)}
+    return true;
+  }catch(error){console.warn('Project collection migration failed',error);return false}
 }
 function localCacheDateKey(){const now=new Date();return now.getFullYear()+'-'+String(now.getMonth()+1).padStart(2,'0')+'-'+String(now.getDate()).padStart(2,'0')}
 function readCachedWorkspaceForReconciliation(){
@@ -1213,7 +1251,13 @@ async function applyWorkspaceSnapshot(snap,forceRender=false){
     if(!confirmed)optimisticKeys.forEach(key=>{if(Object.prototype.hasOwnProperty.call(optimistic,key))merged[key]=optimistic[key]});
     if(confirmed&&!snap.metadata?.hasPendingWrites){optimisticWorkspace=null;optimisticWorkspaceKeys=[];window.kindrichOptimisticWorkspace=null;window.kindrichOptimisticWorkspaceKeys=[]}
   }
-  if(initialWorkspaceEvent){await migrateCurrentProjectsToCollection(merged);persistLocalWorkspaceCache(cachedWorkspaceForDaily||merged).catch(()=>{});scheduleDailyProjectCacheReconciliation(cachedWorkspaceForDaily)}
+  if(initialWorkspaceEvent){
+    persistLocalWorkspaceCache(cachedWorkspaceForDaily||merged).catch(()=>{});
+    // Render the application first. The project-collection repair continues in
+    // the background and cannot hold the refresh on a saving overlay.
+    setTimeout(()=>migrateCurrentProjectsToCollection(merged).catch(error=>console.warn('Project collection migration failed',error)),0);
+    scheduleDailyProjectCacheReconciliation(cachedWorkspaceForDaily);
+  }
   applyFirebaseAdsSetting(merged);
   restoreBrowserLogin(merged);
   primeDocumentFingerprints(merged);
@@ -1290,6 +1334,7 @@ function startFirestoreListeners(){
       projectPurchaseIds.set(item.id,nextIds);
     });
     projectDocumentRows=snapshot.docs.map(item=>({id:item.id,data:item.data()}));
+    projectDocumentRows.forEach(({id,data})=>lastProjectDocumentFingerprints.set(String(id),documentFingerprint(data||{})));
     projectDocumentsLoaded=true;
     projectDocumentsReadyResolve();
     if(latestWorkspaceSnapshot&&!initialWorkspaceEvent){try{await applyWorkspaceSnapshot(latestWorkspaceSnapshot,false);refreshActiveProjectTable();if(page!=='detail')scheduleRemoteRender()}catch(error){console.warn('Project data merge failed',error)}}
@@ -1298,7 +1343,7 @@ function startFirestoreListeners(){
     projectListenerInitialized=true;
   },error=>{projectDocumentsListenerStarted=false;projectDocumentsReadyResolve();console.warn('Project documents listener failed',error)});
   window.kindrichLoadingStart?.('Loading workspace...');
-  trackedSnapshot('workspace:main',workspaceRef,snap=>{applyWorkspaceSnapshot(snap).then(()=>{if(!initialWorkspaceLoading)scheduleRemoteRender()}).catch(error=>{console.warn('Workspace sync failed',error);window.firebaseWorkspaceReady=true;if(!loggedIn)render()}).finally(()=>{if(initialWorkspaceLoading){initialWorkspaceLoading=false;window.kindrichLoadingEnd?.()}})},err=>{console.warn('Workspace listener failed',err);window.firebaseWorkspaceReady=true;if(!loggedIn)render();if(initialWorkspaceLoading){initialWorkspaceLoading=false;window.kindrichLoadingEnd?.()}});
+  trackedSnapshot('sharedData:all',sharedDataRef,snapshot=>{const snap=sharedDataSnapshot(snapshot);applyWorkspaceSnapshot(snap).then(()=>{if(!initialWorkspaceLoading){scheduleRemoteRender();if(!document.querySelector('.modal.show'))window.refreshActiveProjectTab?.()}}).catch(error=>{console.warn('Shared data sync failed',error);window.firebaseWorkspaceReady=true;if(!loggedIn)render()}).finally(()=>{if(initialWorkspaceLoading){initialWorkspaceLoading=false;window.kindrichLoadingEnd?.()}})},err=>{console.warn('Shared data listener failed',err);window.firebaseWorkspaceReady=true;if(!loggedIn)render();if(initialWorkspaceLoading){initialWorkspaceLoading=false;window.kindrichLoadingEnd?.()}});
   window.plannerEvents=[];
   window.savePlannerEvent=event=>{
     const id=event?.id||uid(),payload={...event,id,updatedAt:serverTimestamp()};
@@ -1850,6 +1895,12 @@ html body.dark-mode #content .scroll table tbody tr:hover:not(.category-row) td{
 <script>
 (function(){
   window.applyFirebaseAuthUser=function(user){
+    if(user?.isAnonymous){
+      localStorage.removeItem(browserLoginKey);
+      loggedIn=false;sessionStorage.removeItem('kindrich_logged_in');
+      if(window.firebaseWorkspaceReady)render();
+      return;
+    }
     const account=user&&(db.users||[]).find(x=>x.authUid===user.uid||(x.email&&x.email.toLowerCase()===String(user.email||'').toLowerCase()));
     if(user&&account){
       db.activeUser=account.id;loggedIn=true;localStorage.setItem(browserLoginKey,account.id);sessionStorage.setItem('kindrich_logged_in','1');
@@ -2756,8 +2807,8 @@ body.dark-mode .actual-profit-card strong.negative{color:#ff9aaa!important}
     document.querySelectorAll('[data-universal-table-refresh]').forEach(button=>{button.disabled=true;button.classList.add('is-loading')});
     try{
       if(window.firebaseWorkspaceReady&&typeof getDoc==='function'&&typeof doc==='function'&&typeof trackedRead==='function'){
-        const snapshot=await trackedRead('workspace:table-refresh',()=>getDoc(workspaceRef));
-        if(snapshot.exists())await applyWorkspaceSnapshot(snapshot);
+        const snapshot=await trackedRead('sharedData:table-refresh',()=>getDocs(sharedDataRef));
+        await applyWorkspaceSnapshot(sharedDataSnapshot(snapshot));
       }
       page=state.page;projectId=state.projectId;tab=state.tab;company=state.company;tableExpanded=state.tableExpanded;render();
     }catch(error){console.warn('Table refresh failed',error);notifySuccess('Unable to refresh table data from Firebase.')}finally{document.querySelectorAll('[data-universal-table-refresh]').forEach(button=>{button.disabled=false;button.classList.remove('is-loading')})}
@@ -3967,7 +4018,7 @@ body.dark-mode table tbody tr.pending-delete-row:hover > td{background:#5c303a!i
       const remaining=host.querySelector('[data-cashout-summary]')||[...host.children].find(item=>item.querySelector('label')?.textContent.trim()==='Remaining Budget');
       if(remaining)remaining.before(card);else host.append(card);
     }
-    card.title='Total Project Costs = Manpower Expenses + Actual Materials Expenses + Actual Equipment Expenses + Other Expenses + Forward In + Tax Amount + Total Change. Uncollected Retention is excluded.';
+    card.title='Total Project Costs = Manpower Expenses + Actual Materials Expenses + Actual Equipment Expenses + Other Expenses + Forward In + Tax Amount + Total Change + Uncollected Retention + Cashout Amount.';
     card.setAttribute('aria-label','Total Project Costs: '+money(total));
     card.innerHTML='<label>Total Project Costs</label><strong class="negative" style="color:#bd4553!important"><span>'+money(total)+'</span></strong><small>Purchases + manpower + other expenses + tax + cashout</small>';
     const upsertSummaryCard=(label,value,note,klass='')=>{
@@ -4033,7 +4084,7 @@ body.dark-mode table tbody tr.pending-delete-row:hover > td{background:#5c303a!i
         'Estimated Material Expenses':'Estimated Material Expenses = estimate entered in project settings.',
         'Estimated Equipment Expenses':'Estimated Equipment Expenses = estimate entered in project settings.',
         'Estimated Manpower':'Estimated Manpower = manpower budget entered in project settings.',
-        'Estimated Actual Profit':'Estimated Actual Profit = Project Budget − Total Project Costs.',
+        'Estimated Actual Profit':'Estimated Actual Profit = Remaining Budget + Uncollected Retention.',
         'Collected vs Expenses Difference':'Collected vs Expenses Difference = Amount Payed − Total Project Costs.',
         'Actual Purchase Items':'Actual Purchase Items = sum of Qty × Item Cost from purchase records. Difference = Total BOQ Amount − Actual Purchase Items.',
         'Manpower Expenses':'Manpower Expenses = sum of approved manpower amounts, using Days × Rate/Day with Vale adjustments when applicable.',
@@ -4045,7 +4096,7 @@ body.dark-mode table tbody tr.pending-delete-row:hover > td{background:#5c303a!i
         'Total SOP':'Total SOP = sum of all SOP amounts recorded for this project.',
         'Actual Materials Expenses':'Actual Materials Expenses = sum of Qty × Item Cost from purchase records.',
         'Actual Equipment Expenses':'Actual Equipment Expenses = sum of recorded Heavy Equipment expense amounts.',
-        'Total Project Costs':'Total Project Costs = Manpower Expenses + Actual Materials Expenses + Actual Equipment Expenses + Other Expenses + Forward In + Tax Amount + Total Change. Uncollected Retention is excluded.'
+        'Total Project Costs':'Total Project Costs = Manpower Expenses + Actual Materials Expenses + Actual Equipment Expenses + Other Expenses + Forward In + Tax Amount + Total Change + Uncollected Retention + Cashout Amount.'
       };
       items.forEach(item=>{const label=labelOf(item);if(summaryTooltips[label]){item.title=summaryTooltips[label];item.dataset.summaryTooltip=summaryTooltips[label]}});
       leftOrder.forEach(label=>{let item=items.find(node=>labelOf(node)===label);if(item)leftCards.append(item)});
@@ -5347,13 +5398,17 @@ body.dark-mode table tbody tr.pending-delete-row:hover > td{background:#5c303a!i
     if(button)button.disabled=true;
     try{
       if(!window.firebaseAuthenticateLegacyUser)throw new Error('Firebase Authentication is unavailable.');
-      try{user.authUid=await window.firebaseAuthenticateLegacyUser(email,password)}catch(error){
+      let enrolledUid;
+      try{enrolledUid=await window.firebaseAuthenticateLegacyUser(email,password)}catch(error){
         if(error?.code!=='auth/invalid-credential')throw error;
         const replacement=String(prompt('The email already has a Firebase account, but the password does not match. Enter that Firebase password:')||'');
         if(replacement.length<6){alert('The Firebase password must contain at least 6 characters.');return}
-        user.authUid=await window.firebaseAuthenticateLegacyUser(email,replacement);
+        enrolledUid=await window.firebaseAuthenticateLegacyUser(email,replacement);
         password=replacement;
       }
+      if(!window.authorizeFirebaseUser)throw new Error('Firebase user authorization is unavailable.');
+      await window.authorizeFirebaseUser({...user,authUid:enrolledUid});
+      user.authUid=enrolledUid;
       delete user.password;
       writeLog('Update','User Authentication',user.username+' authenticated with Firebase');
       if(window.saveWorkspaceToFirebase)window.saveWorkspaceToFirebase(db);
@@ -5399,6 +5454,34 @@ body.dark-mode table tbody tr.pending-delete-row:hover > td{background:#5c303a!i
   },true);
 })();
 </script>
+<script id="kindrich-legacy-firebase-login">
+(function(){
+  const previousLogin=login;
+  login=async function(username,password){
+    const account=(db.users||[]).find(user=>user.username===username);
+    const errorNode=document.getElementById('loginError');
+    if(errorNode)errorNode.textContent='Invalid username or password.';
+    if(account&&!account.authUid&&!account.legacyAuthEmail){
+      if(errorNode)errorNode.textContent='Ask an administrator to authenticate this account before signing in.';
+      return false;
+    }
+    if(!account?.legacyAuthEmail)return previousLogin(username,password);
+    if(!window.firebaseLegacySignIn)return false;
+    try{
+      const result=await window.firebaseLegacySignIn(account.legacyAuthEmail,account.id,password);
+      if(result.user.uid!==account.authUid)throw new Error('Account identity mismatch');
+      db.activeUser=account.id;loggedIn=true;
+      localStorage.setItem(browserLoginKey,account.id);
+      sessionStorage.setItem('kindrich_logged_in','1');
+      const log=writeLog('Login','User',account.username+'; Firebase Authentication');
+      window.saveLogToFirebase?.(log);
+      page=canNav(page)?page:(navDefs.find(([key])=>canNav(key))?.[0]||'dashboard');
+      render();
+      return true;
+    }catch(error){console.warn('Legacy account sign-in failed',error);return false}
+  };
+})();
+</script>
 <script id="kindrich-realtime-deleted-filter">
 (function(){
   const baseScheduleRealtimeSummary=window.scheduleRealtimeSummary||(()=>{});
@@ -5417,7 +5500,7 @@ body.dark-mode table tbody tr.pending-delete-row:hover > td{background:#5c303a!i
   const refreshDetailSummaryCards=()=>{
     if(typeof page==='undefined'||page!=='detail'||!projectId)return;
     const p=project(),host=document.querySelector('.detail-summary');if(!p||!host)return;
-    const t=totals(p),cashRows=(db.itemConversions||[]).filter(row=>!row.deleted&&String(row.project)===String(p.id)&&row.conversionType==='cash'),cashout=cashRows.reduce((sum,row)=>sum+Math.max(0,num(row.entityAmount??row.conversionAmount)),0),retentionHeld=p.retentionCollected===true?0:projectRetentionAmount(p),actualEquipment=linked('heavyEquipment',p.id).reduce((sum,row)=>sum+num(row.amount),0),totalChange=linked('sop',p.id).reduce((sum,row)=>sum+num(row.amount),0),totalBoq=linked('items',p.id).reduce((sum,row)=>sum+itemPoQty(row)*itemPoMc(row),0),totalCosts=num(t.labor)+num(t.materials)+actualEquipment+num(t.other)+num(t.forwardedIn)+num(t.tax)+totalChange,remaining=num(t.balanceBeforeRetention??(num(t.balance)+retentionHeld))-retentionHeld-cashout,values={'Project Budget':num(p.budget),'Total BOQ Amount':totalBoq,'Amount Payed':num(t.payed),'Uncollected':num(p.budget)-num(t.payed),'Retention Collected':p.retentionCollected===true?projectRetentionAmount(p):undefined,'Uncollected Retention':p.retentionCollected===true?undefined:projectRetentionAmount(p),'Remaining Budget':remaining,'Manpower Expenses':num(t.labor),'Actual Materials Expenses':num(t.materials),'Actual Equipment Expenses':actualEquipment,'Actual Purchase Items':num(t.materials),'Other Expenses':num(t.other),'Forward In':num(t.forwardedIn),'Forward Out':num(t.forwardedOut),'Tax Amount':num(t.tax),'Cashout Amount':cashout||num(t.cashout),'Total SOP':totalChange,'Total Change':totalChange,'Total Project Costs':totalCosts,'Estimated Actual Profit':typeof window.actualProjectProfit==='function'?window.actualProjectProfit(p,t):num(p.budget)-totalCosts};
+    const t=totals(p),retentionHeld=num(t.retentionHeld),actualEquipment=num(t.equipment),totalChange=num(t.change),totalBoq=linked('items',p.id).reduce((sum,row)=>sum+itemPoQty(row)*itemPoMc(row),0),values={'Project Budget':num(p.budget),'Total BOQ Amount':totalBoq,'Amount Payed':num(t.payed),'Uncollected':num(p.budget)-num(t.payed),'Retention Collected':p.retentionCollected===true?projectRetentionAmount(p):undefined,'Uncollected Retention':p.retentionCollected===true?undefined:projectRetentionAmount(p),'Remaining Budget':num(t.balance),'Manpower Expenses':num(t.labor),'Actual Materials Expenses':num(t.materials),'Actual Equipment Expenses':actualEquipment,'Actual Purchase Items':num(t.materials),'Other Expenses':num(t.other),'Forward In':num(t.forwardedIn),'Forward Out':num(t.forwardedOut),'Tax Amount':num(t.tax),'Cashout Amount':num(t.cashout),'Total SOP':totalChange,'Total Change':totalChange,'Total Project Costs':num(t.total),'Estimated Actual Profit':num(t.balance)+retentionHeld};
     host.querySelectorAll('.card').forEach(card=>{const label=card.querySelector('label')?.textContent.trim(),value=values[label];if(value!==undefined)updateAmount(card,value)});
   };
   window.refreshKindrichDetailSummary=refreshDetailSummaryCards;
@@ -5478,6 +5561,80 @@ body.dark-mode table tbody tr.pending-delete-row:hover > td{background:#5c303a!i
 })();
 </script>
 </html>
+<script id="kindrich-added-by-columns">
+(function(){
+  const creatorCollections=['projects','items','purchases','manpower','manpowerApprovals','expenses','forwarded','canvassing','vouchering','payed','deliveries','heavyEquipment','itemConversions','purchaseRequests','savedRfqs','warranties','sop','generatedExpenses','complianceDocuments','suppliers','messages','workers','companies','categories','deleteRequests','roles'];
+  const logTargets={projects:'Project',items:'Item',purchases:'Purchase',manpower:'Manpower',manpowerApprovals:'Manpower',expenses:'Other Expenses',forwarded:'Forwarded',canvassing:'Canvassing',vouchering:'Vouchering',payed:'Payment',deliveries:'Delivery',heavyEquipment:'Heavy Equipment',itemConversions:'Item Conversion',purchaseRequests:'Purchase Request',savedRfqs:'Saved RFQ',warranties:'Warranty',sop:'Change',generatedExpenses:'Generated Expense',complianceDocuments:'Compliance Document',suppliers:'Supplier',messages:'Message',workers:'Worker',companies:'Company',categories:'Category'};
+  const directCreator=record=>String(record?.createdBy||record?.addedBy||record?.owner||'').trim();
+  const recordTerms=(record,key)=>[record?.id,record?.name,record?.description,record?.item,record?.itemDescription,record?.supplier,record?.deliveryNo,record?.warrantyNo,record?.rfqNo,record?.requestNo,record?.title,record?.category,record?.date].map(value=>String(value||'').trim().toLowerCase()).filter(value=>value.length>=3);
+  const creator=(record,key)=>{
+    const direct=directCreator(record);if(direct)return direct;
+    const target=String(logTargets[key]||key||'').toLowerCase(),terms=recordTerms(record,key),logs=Array.isArray(db?.logs)?db.logs:[];
+    const match=logs.find(log=>String(log?.action||'').toLowerCase()==='add'&&String(log?.target||'').toLowerCase()===target&&terms.some(term=>String(log?.details||'').toLowerCase().includes(term)));
+    return String(match?.user||'Legacy / Unknown').trim()||'Legacy / Unknown';
+  };
+  const knownRecords=new Set();
+  const seedKnownRecords=workspace=>creatorCollections.forEach(key=>(workspace?.[key]||[]).forEach(record=>{if(record?.id)knownRecords.add(key+':'+String(record.id))}));
+  seedKnownRecords(typeof db!=='undefined'?db:null);
+  const baseApplyAddedBy=applyFirebaseWorkspace;
+  applyFirebaseWorkspace=function(value){const result=baseApplyAddedBy.apply(this,arguments);seedKnownRecords(typeof db!=='undefined'?db:null);return result};
+  const baseSaveAddedBy=save;
+  save=function(){
+    const username=typeof currentUser==='function'?String(currentUser()?.username||'User'):'User';
+    creatorCollections.forEach(key=>(db?.[key]||[]).forEach(record=>{const identity=key+':'+String(record?.id||'');if(!record?.id||knownRecords.has(identity))return;if(!record.createdBy&&!record.addedBy)record.createdBy=username;knownRecords.add(identity)}));
+    return baseSaveAddedBy.apply(this,arguments);
+  };
+  const sourceForTab=()=>{
+    if(typeof page==='undefined')return [];
+    if(page!=='detail'){
+      const pageSources={projects:'projects',suppliers:'suppliers',purchaseRequests:'purchaseRequests',approval:'canvassing',vouchering:'vouchering',messages:'messages',planner:'plannerEvents',data:'projects',confirmations:'deleteRequests'};
+      return (db?.[pageSources[page]]||[]);
+    }
+    if(!projectId)return [];
+    const key=tab==='approval'||tab==='purchaseOrder'?'canvassing':tab==='bills'?'deliveries':tab;
+    if(key==='documents')return linked('complianceDocuments',projectId);
+    if(key==='deliveries')return typeof billDeliveryRecords==='function'?billDeliveryRecords():linked('deliveries',projectId);
+    return linked(key,projectId);
+  };
+  const sourceKey=()=>{
+    if(page!=='detail')return ({projects:'projects',suppliers:'suppliers',purchaseRequests:'purchaseRequests',approval:'canvassing',vouchering:'vouchering',messages:'messages',planner:'plannerEvents',data:'projects',confirmations:'deleteRequests'})[page]||'';
+    return tab==='approval'||tab==='purchaseOrder'?'canvassing':tab==='bills'||tab==='deliveries'?'deliveries':tab==='documents'?'complianceDocuments':tab;
+  };
+  const rowId=row=>{
+    const button=row.querySelector('[data-edit],[data-delete],[data-po],[data-view-delivery],[data-print-delivery],[data-bill-delivery-select],[data-compliance-row],[data-project]');
+    if(!button)return '';
+    const value=button.dataset.edit||button.dataset.delete||button.dataset.po||button.dataset.viewDelivery||button.dataset.printDelivery||button.dataset.billDeliverySelect||button.dataset.complianceRow||button.dataset.project||'';
+    const split=String(value).indexOf(':');
+    return split>0?String(value).slice(split+1):String(value);
+  };
+  function decorate(){
+    if(typeof page==='undefined')return;
+    const records=sourceForTab(),byId=new Map(records.map(record=>[String(record?.id||''),record]));
+    const container=page==='detail'?document.getElementById('records'):document.getElementById('content');
+    if(!container)return;
+    container.querySelectorAll('table').forEach(table=>{
+      if(table.dataset.addedByBound==='1')return;
+      const head=table.tHead?.rows[0],body=table.tBodies[0];if(!head||!body)return;
+      const dataRows=[...body.rows].filter(row=>!row.classList.contains('category-row')&&!row.classList.contains('purchase-date-group')&&!row.querySelector('.empty'));
+      const hasRecordRows=dataRows.some(row=>rowId(row));
+      if(!hasRecordRows)return;
+      head.insertAdjacentHTML('beforeend','<th data-added-by-column>Added By</th>');
+      let fallbackIndex=0;
+      const key=sourceKey();
+      dataRows.forEach(row=>{
+        const id=rowId(row),record=byId.get(String(id))||records[fallbackIndex++],cell=document.createElement('td');
+        cell.dataset.addedByCell='';cell.textContent=creator(record,key);row.appendChild(cell);
+      });
+      table.dataset.addedByBound='1';
+    });
+  }
+  const baseDetailWithAddedBy=detail;
+  detail=function(){const result=baseDetailWithAddedBy.apply(this,arguments);requestAnimationFrame(decorate);return result};
+  const observer=new MutationObserver(()=>{if(typeof page!=='undefined')requestAnimationFrame(decorate)});
+  observer.observe(document.body,{childList:true,subtree:true});
+  window.decorateAddedByColumns=decorate;
+})();
+</script>
 <script>
 (function(){
   const baseOpenCanvassFormWithItemSearch=openCanvassForm;
@@ -5582,6 +5739,23 @@ body.dark-mode table tbody tr.pending-delete-row:hover > td{background:#5c303a!i
   const baseProjectListForFinancialSummary=projectList;projectList=function(){const result=baseProjectListForFinancialSummary.apply(this,arguments);requestAnimationFrame(refresh);return result};
   if(typeof page!=='undefined'&&page==='projects')requestAnimationFrame(refresh);
 })();
+</script>
+<script id="kindrich-final-remaining-budget-formula">
+(function(){
+  const previousTotals=totals;
+  const formula=p=>{
+    const previous=previousTotals(p),id=p?.id,materials=linked('purchases',id).reduce((sum,row)=>sum+purchaseAmount(row),0),labor=linked('manpower',id).filter(isApprovedManpower).reduce((sum,row)=>sum+manpowerAmount(row),0);
+    const equipment=linked('heavyEquipment',id).reduce((sum,row)=>sum+num(row.amount),0),other=linked('expenses',id).reduce((sum,row)=>sum+num(row.amount),0),forwardedIn=linked('forwarded',id).filter(row=>row.direction==='in').reduce((sum,row)=>sum+num(row.amount),0),forwardedOut=linked('forwarded',id).filter(row=>row.direction==='out').reduce((sum,row)=>sum+num(row.amount),0),payed=linked('payed',id).reduce((sum,row)=>sum+num(row.amount),0),tax=num(projectTaxAmount(p)),change=linked('sop',id).reduce((sum,row)=>sum+num(row.amount),0),cashout=linked('itemConversions',id).filter(row=>row.conversionType==='cash').reduce((sum,row)=>sum+Math.max(0,num(row.entityAmount??row.conversionAmount)),0),uncollectedRetention=p?.retentionCollected===true?0:num(projectRetentionAmount(p)),totalProjectCosts=labor+materials+equipment+other+forwardedIn+tax+change+uncollectedRetention+cashout,remaining=num(p?.budget)-(labor+materials+equipment+other+tax+change+uncollectedRetention+cashout);
+    return {...previous,materials,labor,equipment,other,forwardedIn,forwardedOut,payed,tax,change,cashout,retentionHeld:uncollectedRetention,balanceBeforeRetention:remaining+uncollectedRetention,total:totalProjectCosts,balance:remaining};
+  };
+  totals=function(p){return formula(p)};
+  window.kindrichRemainingBudgetFormula=formula;
+  window.actualProjectProfit=function(p){const values=formula(p);return num(values.balance)+num(values.retentionHeld)};
+  const updateCards=(root,p)=>{if(!root||!p)return;const values=formula(p),display={'Remaining Budget':values.balance,'Total Project Costs':values.total,'Estimated Actual Profit':window.actualProjectProfit(p)};root.querySelectorAll('.card').forEach(card=>{const label=card.querySelector('label')?.textContent.trim(),value=display[label];if(value===undefined)return;const node=card.querySelector('strong span:not(.amount-direction):last-child')||card.querySelector('strong');if(node&&!card.querySelector('.amount-summary-hidden-label'))node.textContent=money(value);card.setAttribute('aria-label',label+': '+money(value))})};
+  const baseDetail=detail;detail=function(){const result=baseDetail.apply(this,arguments);requestAnimationFrame(()=>updateCards(document.querySelector('.detail-summary'),project?.()));return result};
+  const baseDashboard=dashboard;dashboard=function(){const result=baseDashboard.apply(this,arguments);requestAnimationFrame(()=>{const list=projects(),financial=list.map(formula),summary=document.querySelector('.dashboard-summary');if(!summary)return;const values={'Overall Total Project Costs':financial.reduce((sum,item)=>sum+num(item.total),0),'Overall Remaining Budget':financial.reduce((sum,item)=>sum+num(item.balance),0),'Estimated Actual Profit':financial.reduce((sum,item)=>sum+window.actualProjectProfit(item),0)};summary.querySelectorAll('.card').forEach(card=>{const label=card.querySelector('label')?.textContent.trim(),value=values[label];if(value===undefined)return;const node=card.querySelector('strong span:not(.amount-direction):last-child')||card.querySelector('strong');if(node)node.textContent=money(value)})});return result};
+  const baseProjectList=projectList;projectList=function(){const result=baseProjectList.apply(this,arguments);requestAnimationFrame(()=>document.querySelectorAll('#projectCards .project-card').forEach(card=>{const id=card.querySelector('[data-project]')?.dataset.project,p=(db.projects||[]).find(row=>String(row.id)===String(id)),stats=card.querySelector('.project-card-stats');if(!p||!stats)return;const values=formula(p);[['Remaining',values.balance],['Total Project Costs',values.total],['Estimated Actual Profit',window.actualProjectProfit(p)]].forEach(([label,value])=>{const row=[...stats.children].find(item=>item.querySelector('span')?.textContent.trim()===label);if(row)row.querySelector('b').textContent=money(value)})}));return result};
+})()
 </script>
 
 

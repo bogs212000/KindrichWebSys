@@ -11,6 +11,10 @@ const deployGuard = fs.readFileSync(path.join(root, 'tools/firestore-deploy-guar
 const checkpointVerifier = fs.readFileSync(path.join(root, 'tools/verify-checkpoint.js'), 'utf8');
 const firebaseConfig = JSON.parse(fs.readFileSync(path.join(root, 'firebase.json'), 'utf8').replace(/^\uFEFF/, ''));
 
+assert.match(html, /trackedSnapshot\('sharedData:all',sharedDataRef/);
+assert.doesNotMatch(html, /(?:getDoc|setDoc|onSnapshot|deleteDoc)\(workspaceRef/);
+assert.match(rules, /match \/workspaces\/main\s*\{\s*allow read, write: if false;/);
+
 assert.match(html, /firebaseAuth/);
 assert.match(html, /firebaseResetPassword/);
 assert.match(html, /browserLocalPersistence/);
@@ -55,7 +59,9 @@ assert.match(html, /actorUid/);
 assert.match(migrationRules, /request\.resource\.data\.actorUid == request\.auth\.uid/);
 assert.doesNotMatch(html, /data-auth-migration-status[^>]*>[^<]*password/i);
 assert.doesNotMatch(html, /password:'admin'/);
-assert.match(rules, /allow read, write: if request\.auth != null/);
+assert.match(rules, /function approvedUser\(\)/);
+assert.match(rules, /match \/authorizedUsers\/\{uid\}/);
+assert.match(rules, /allow write: if approvedUser\(\)/);
 assert.match(migrationRules, /request\.auth != null/);
 assert.match(migrationRules, /function canAccessCompany/);
 assert.match(deployGuard, /Firestore deploy blocked/);
