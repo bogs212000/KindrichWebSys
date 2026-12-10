@@ -643,7 +643,7 @@ import { initializeApp } from "https://www.gstatic.com/firebasejs/10.14.1/fireba
 import { getAnalytics, isSupported } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-analytics.js";
 import { getAuth, signInWithEmailAndPassword, createUserWithEmailAndPassword, signInAnonymously, signOut, sendPasswordResetEmail, onAuthStateChanged, setPersistence, browserLocalPersistence } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-auth.js";
 import { getDatabase, ref as databaseRef, onValue as onDatabaseValue, set as setDatabaseValue, onDisconnect as onDatabaseDisconnect } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-database.js";
-import { initializeFirestore, getFirestore, doc, onSnapshot, setDoc, getDoc, getDocs, collection, deleteDoc, deleteField, serverTimestamp, runTransaction, writeBatch, persistentLocalCache, persistentMultipleTabManager } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore.js";
+import { initializeFirestore, getFirestore, doc, onSnapshot, setDoc, getDoc, getDocs, collection, collectionGroup, deleteDoc, deleteField, serverTimestamp, runTransaction, writeBatch, persistentLocalCache, persistentMultipleTabManager } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore.js";
 const firebaseConfig = {apiKey:"AIzaSyAB6PaLqj3sdB7fTdhdCpSrvwIP2HqcQfo",authDomain:"kindrich-8e2bd.firebaseapp.com",projectId:"kindrich-8e2bd",storageBucket:"kindrich-8e2bd.firebasestorage.app",messagingSenderId:"220553109199",appId:"1:220553109199:web:f3119d1fae7f79a31961ba",measurementId:"G-7MRQFJVPF6",databaseURL:"https://kindrich-8e2bd-default-rtdb.asia-southeast1.firebasedatabase.app"};
 const firebaseApp = initializeApp(firebaseConfig);
 const realtimeDatabase = getDatabase(firebaseApp);
@@ -676,10 +676,18 @@ window.firebaseVerifyEmailPassword=async(email,password)=>{
 setPersistence(firebaseAuth, browserLocalPersistence).catch(error => console.warn("Firebase Auth persistence setup failed", error));
 window.firebaseSignIn = (email,password) => signInWithEmailAndPassword(firebaseAuth,email,password);
 window.firebaseLegacySignIn = async (email,userId,password) => {
-  const bytes=new TextEncoder().encode(String(userId)+'\0'+String(password));
-  const digest=await crypto.subtle.digest('SHA-256',bytes);
-  const derived=[...new Uint8Array(digest)].map(value=>value.toString(16).padStart(2,'0')).join('');
-  return signInWithEmailAndPassword(firebaseAuth,email,derived);
+  try {
+    // Current enrollment stores the existing legacy password directly in
+    // Firebase Authentication. Try that format first.
+    return await signInWithEmailAndPassword(firebaseAuth,email,password);
+  } catch (rawError) {
+    // Preserve compatibility with accounts created by the earlier hashed
+    // enrollment implementation.
+    const bytes=new TextEncoder().encode(String(userId)+'\0'+String(password));
+    const digest=await crypto.subtle.digest('SHA-256',bytes);
+    const derived=[...new Uint8Array(digest)].map(value=>value.toString(16).padStart(2,'0')).join('');
+    try{return await signInWithEmailAndPassword(firebaseAuth,email,derived)}catch{throw rawError}
+  }
 };
 window.firebaseEnroll = (email,password) => createUserWithEmailAndPassword(firebaseAuth,email,password);
 window.firebaseSignOut = () => signOut(firebaseAuth);
@@ -894,6 +902,7 @@ const originalExpenseEntriesForRealtime=expenseEntries;
 expenseEntries=function(){const live=window.realtimeSummary?.charts?.[company]?.records;if(Array.isArray(live))return live;return originalExpenseEntriesForRealtime()};
 scheduleRealtimeSummary(db);
 let applyingRemote = false;
+let permanentSaveError = null;
 let saveInFlight=false;
 let pendingWorkspace=null;
 let optimisticWorkspace=null;
@@ -938,11 +947,12 @@ function cleanWorkspace(workspace){
 }
 // Project records live in projects/{id}; each shared field has its own document.
 const projectDocumentCollections=new Set(['items','purchases','manpower','manpowerApprovals','expenses','canvassing','forwarded','vouchering','payed','deliveries','heavyEquipment','itemConversions','purchaseRequests','savedRfqs','warranties','sop','complianceDocuments']);
+const projectRecordDocId=(type,id)=>encodeURIComponent(String(type||'record'))+'__'+encodeURIComponent(String(id||uid()));
 function projectMetadata(project){const metadata={...project};Object.keys(metadata).forEach(key=>{if(Array.isArray(metadata[key]))delete metadata[key]});return metadata}
 // The merged workspace may contain legacy rows that are absent from the
 // project document. Track the actual project-document payload separately so
 // those rows are still backfilled.
-const lastProjectDocumentFingerprints=new Map();
+const lastProjectDocumentFingerprints=new Map(),lastProjectMetadataFingerprints=new Map(),lastProjectRecordFingerprints=new Map();
 function projectReferenceValues(project){return [project?.id,project?.code,project?.name].map(value=>String(value??'').trim()).filter(Boolean)}
 function recordBelongsToProject(record,project){const refs=projectReferenceValues(project);return [record?.project,record?.projectId,record?.projectCode,record?.projectName].some(value=>refs.includes(String(value??'').trim()))}
 function workspaceMainValue(key,value,workspace){
@@ -969,28 +979,28 @@ function projectBundle(workspace, project){
   return bundle;
 }
 function saveProjectDocuments(workspace,force=false){
-  const projects = (Array.isArray(workspace?.projects) ? workspace.projects : []).filter(project => project?.id);
-  const projectKeys=[...projectDocumentCollections];
-  // Build the project bundles in one pass. The previous implementation ran a
-  // full filter over every collection for every project on each save.
-  const bundles=new Map(projects.map(project=>[String(project.id),{...projectMetadata(project),...Object.fromEntries(projectKeys.map(key=>[key,[]]))}]));
-  const referenceToProject=new Map();
-  projects.forEach(project=>projectReferenceValues(project).forEach(reference=>referenceToProject.set(reference,String(project.id))));
-  projectKeys.forEach(key=>{
-    (Array.isArray(workspace?.[key])?workspace[key]:[]).forEach(record=>{
-      const projectKey=[record?.project,record?.projectId,record?.projectCode,record?.projectName].map(value=>String(value??'').trim()).find(value=>referenceToProject.has(value));
-      if(projectKey)bundles.get(referenceToProject.get(projectKey))[key].push(record);
-    });
-  });
-  const changed=projects.map(project=>{
-    const bundle=bundles.get(String(project.id)),fingerprint=documentFingerprint(bundle);
-    return {project,bundle,fingerprint,changed:force||lastDocumentFingerprints.projects.get(project.id)!==fingerprint};
-  }).filter(entry=>entry.changed);
-  if(!changed.length)return Promise.resolve();
-  // Firestore allows up to 500 writes per batch. Keep chunks smaller to leave
-  // room for future project metadata and avoid serializing one write per card.
-  const chunks=[];for(let i=0;i<changed.length;i+=200)chunks.push(changed.slice(i,i+200));
-  return Promise.all(chunks.map((chunk,index)=>trackedWrite('projects:batch:'+index,()=>{const batch=writeBatch(firestore);chunk.forEach(entry=>batch.set(doc(firestore,'projects',entry.project.id),entry.bundle,{merge:true}));return batch.commit()}).then(()=>chunk.forEach(entry=>{lastProjectDocumentFingerprints.set(String(entry.project.id),entry.fingerprint);lastDocumentFingerprints.projects.set(entry.project.id,entry.fingerprint)}))))
+  const projects=(Array.isArray(workspace?.projects)?workspace.projects:[]).filter(project=>project?.id),operations=[];
+  const recordsByProject=new Map(projects.map(project=>[String(project.id),[]]));
+  for(const key of projectDocumentCollections){
+    for(const record of Array.isArray(workspace?.[key])?workspace[key]:[]){
+      const project=projects.find(item=>recordBelongsToProject(record,item));
+      if(project)recordsByProject.get(String(project.id)).push({type:key,record});
+    }
+  }
+  for(const project of projects){
+    const projectId=String(project.id),metadata={...projectMetadata(project),id:project.id,recordStorage:'subcollections-v1'},metadataFingerprint=documentFingerprint(metadata);
+    if(force||lastProjectMetadataFingerprints.get(projectId)!==metadataFingerprint){
+      operations.push(trackedWrite('projects/'+projectId+':metadata',()=>setDoc(doc(firestore,'projects',projectId),{...metadata,updatedAt:serverTimestamp()},{merge:true})).then(()=>lastProjectMetadataFingerprints.set(projectId,metadataFingerprint)));
+    }
+    for(const {type,record} of recordsByProject.get(projectId)||[]){
+      if(!record?.id)continue;
+      const recordKey=projectId+':'+type+':'+String(record.id),fingerprint=documentFingerprint(record);
+      if(!force&&lastProjectRecordFingerprints.get(recordKey)===fingerprint)continue;
+      const payload={...record,id:String(record.id),project:record.project||projectId,projectId,recordType:type,updatedAt:serverTimestamp()};
+      operations.push(trackedWrite('projects/'+projectId+'/records/'+type,()=>setDoc(doc(firestore,'projects',projectId,'records',projectRecordDocId(type,record.id)),payload,{merge:true})).then(()=>lastProjectRecordFingerprints.set(recordKey,fingerprint)));
+    }
+  }
+  return Promise.all(operations);
 }
 function saveUserDocuments(workspace){
   const roles = Array.isArray(workspace?.roles) ? workspace.roles : [];
@@ -1023,6 +1033,7 @@ window.saveLogToFirebase = log => {
 window.deleteProjectFromFirebase = projectId => trackedWrite('projects/'+projectId+':delete',()=>deleteDoc(doc(firestore, "projects", projectId))).then(()=>lastDocumentFingerprints.projects.delete(projectId)).catch(err => console.warn("Project delete failed", err));
 window.deleteUserFromFirebase = userId => trackedWrite('users/'+userId+':delete',()=>deleteDoc(doc(firestore, "users", userId))).then(()=>lastDocumentFingerprints.users.delete(userId)).catch(err => console.warn("User delete failed", err));
 window.saveWorkspaceToFirebase = workspace => {
+  permanentSaveError=null;
   scheduleRealtimeSummary(workspace);
   persistLocalWorkspaceCache(workspace).catch(()=>{});
   if (applyingRemote) return;
@@ -1040,6 +1051,7 @@ window.saveWorkspaceToFirebase = workspace => {
 };
 window.persistFirebaseWorkspaceNow = async workspace => {
   if (applyingRemote) return;
+  permanentSaveError=null;
   pendingWorkspace=cleanWorkspace(workspace);
   optimisticWorkspace=pendingWorkspace;optimisticWorkspaceKeys=Object.keys(pendingWorkspace).filter(key=>key!=='updatedAt'&&key!=='activeUser');window.kindrichOptimisticWorkspace=optimisticWorkspace;window.kindrichOptimisticWorkspaceKeys=optimisticWorkspaceKeys;
   await persistOfflineWorkspace(pendingWorkspace);
@@ -1047,7 +1059,7 @@ window.persistFirebaseWorkspaceNow = async workspace => {
   await flushWorkspaceSave();
 };
 async function flushWorkspaceSave(){
-  if(saveInFlight||!pendingWorkspace)return;
+  if(saveInFlight||!pendingWorkspace||permanentSaveError)return;
   const clean=pendingWorkspace;pendingWorkspace=null;
   const fingerprint=documentFingerprint(clean);
   if(lastWorkspaceFingerprint===fingerprint&&window.kindrichWorkspaceSplitReady===true){if(pendingWorkspace)window.kindrichSaveTimer=setTimeout(flushWorkspaceSave,700);return}
@@ -1079,9 +1091,22 @@ async function flushWorkspaceSave(){
     await clearOfflineWorkspace();
     window.setFirebaseSyncStatus?.('synced','Synced');
     window.kindrichSaveSuccess?.();
-  }catch(err){pendingWorkspace=clean;window.setFirebaseSyncStatus?.('error','Save failed');window.kindrichSaveFailure?.();console.warn("Workspace save failed",err)}finally{
+  }catch(err){
+    pendingWorkspace=clean;
+    const code=String(err?.code||'').toLowerCase(),message=String(err?.message||'').toLowerCase();
+    if(code.includes('permission-denied')||message.includes('missing or insufficient permissions')){
+      permanentSaveError=err;
+      window.setFirebaseSyncStatus?.('error','Permission required — sign in again or ask an administrator to authenticate this account.');
+      window.kindrichSaveFailure?.();
+      console.warn('Workspace save stopped because Firebase rejected the current account',err);
+    }else{
+      window.setFirebaseSyncStatus?.('error','Save failed');
+      window.kindrichSaveFailure?.();
+      console.warn("Workspace save failed",err);
+    }
+  }finally{
     saveInFlight=false;
-    if(pendingWorkspace){clearTimeout(window.kindrichSaveTimer);window.kindrichSaveTimer=setTimeout(flushWorkspaceSave,250)}
+    if(pendingWorkspace&&!permanentSaveError){clearTimeout(window.kindrichSaveTimer);window.kindrichSaveTimer=setTimeout(flushWorkspaceSave,250)}
   }
 }
 window.flushWorkspaceSave=flushWorkspaceSave;
@@ -1097,7 +1122,7 @@ window.saveRolesToFirebase = roles => {
   const payload=JSON.parse(JSON.stringify(roles));
   return trackedWrite('sharedData/roles',()=>setDoc(sharedFieldRef('roles'),{value:payload,updatedAt:serverTimestamp()},{merge:true}));
 };
-let projectDocumentRows=[],projectDocumentsListenerStarted=false,projectDocumentsLoaded=false,latestWorkspaceSnapshot=null,projectDocumentsReadyResolve=()=>{};
+let projectDocumentRows=[],projectRecordRows=[],projectDocumentsListenerStarted=false,projectDocumentsLoaded=false,latestWorkspaceSnapshot=null,projectDocumentsReadyResolve=()=>{};
 const projectDocumentsReady=new Promise(resolve=>{projectDocumentsReadyResolve=resolve});
 function mergeProjectDocuments(workspace){let nested=[...projectDocumentCollections],rows=projectDocumentRows.map(x=>({id:x.id,data:x.data||{}}));if(!rows.length)return workspace;let projectRows=rows.map(({id,data})=>{let project={...data};nested.forEach(key=>delete project[key]);return {...project,id:project.id||id}}),merge=(current,incoming)=>{let result=Array.isArray(current)?[...current]:[],byId=new Map(result.map((x,i)=>[x?.id,i]));incoming.forEach(x=>{if(!x)return;let index=x.id&&byId.get(x.id);if(index===undefined){result.push(x);if(x.id)byId.set(x.id,result.length-1);return}let existing=result[index];Object.keys(x).forEach(key=>{if((existing[key]===undefined||existing[key]===null||existing[key]==='')&&x[key]!==undefined&&x[key]!==null&&x[key]!=='')existing[key]=x[key]})});return result};workspace.projects=merge(workspace.projects,projectRows);nested.forEach(key=>{let incoming=rows.flatMap(({id,data})=>{let projectKey=data.id||id;return Array.isArray(data[key])?data[key].map(record=>({...record,project:record.project||record.projectId||projectKey})):[]});workspace[key]=merge(workspace[key],incoming)});return workspace}
 // A project document is authoritative for the project-scoped arrays it actually
@@ -1125,10 +1150,31 @@ mergeProjectDocuments=function(workspace){
       incoming.forEach(record=>{if(!existingIds.has(String(record?.id||'')))merged[key].push(record)});
     });
   });
+  // Records written to projects/{projectId}/records are authoritative for
+  // matching IDs while legacy array fields remain as a safe read fallback.
+  const recordById=new Map();
+  projectRecordRows.forEach(({projectId,type,data})=>{if(projectId&&type&&data?.id)recordById.set(String(projectId)+':'+type+':'+String(data.id),data)});
+  for(const key of nested){
+    merged[key]=(merged[key]||[]).map(record=>{
+      const projectKey=String(record?.project??record?.projectId??'');
+      const incoming=recordById.get(projectKey+':'+key+':'+String(record?.id||''));
+      return incoming?{...record,...incoming}:record;
+    });
+  }
+  projectRecordRows.forEach(({projectId,type,data})=>{
+    if(!projectId||!type||!data?.id)return;
+    const exists=(merged[type]||[]).some(record=>String(record?.id||'')===String(data.id)&&String(record?.project??record?.projectId??'')===String(projectId));
+    if(!exists)(merged[type]||(merged[type]=[])).push({...data,project:data.project||projectId,projectId});
+  });
   return merged;
 };
 function primeDocumentFingerprints(workspace){
-  (workspace.projects||[]).forEach(item=>lastDocumentFingerprints.projects.set(item.id,documentFingerprint(projectBundle(workspace,item))));
+  lastProjectMetadataFingerprints.clear();lastProjectRecordFingerprints.clear();
+  (workspace.projects||[]).forEach(item=>{
+    const projectId=String(item.id),metadata={...projectMetadata(item),id:item.id,recordStorage:'subcollections-v1'};
+    lastProjectMetadataFingerprints.set(projectId,documentFingerprint(metadata));
+    for(const key of projectDocumentCollections){(workspace[key]||[]).filter(record=>recordBelongsToProject(record,item)&&record?.id).forEach(record=>lastProjectRecordFingerprints.set(projectId+':'+key+':'+String(record.id),documentFingerprint(record)))}
+  });
   const roles=workspace.roles||[];
    (workspace.users||[]).forEach(item=>{const role=roles.find(x=>x.id===item.role)||{},safe={...item};if(safe.authUid)delete safe.password;lastDocumentFingerprints.users.set(item.id,documentFingerprint({...safe,roleName:role.name||'',roleAccess:{nav:role.nav||[],tabs:role.tabs||[]}}))});
   (workspace.logs||[]).forEach(item=>lastDocumentFingerprints.logs.set(item.id,documentFingerprint(item)));
@@ -1342,6 +1388,11 @@ function startFirestoreListeners(){
     if(projectListenerInitialized&&!snapshot.metadata?.hasPendingWrites&&!snapshot.metadata?.fromCache)showRemotePurchaseNotice(additions);
     projectListenerInitialized=true;
   },error=>{projectDocumentsListenerStarted=false;projectDocumentsReadyResolve();console.warn('Project documents listener failed',error)});
+  trackedSnapshot('projects:records',collectionGroup(firestore,'records'),async snapshot=>{
+    projectRecordRows=snapshot.docs.map(item=>({projectId:item.ref.parent.parent?.id||item.data()?.project||'',type:item.data()?.recordType||'',data:{...item.data(),id:item.data()?.id||item.id}})).filter(item=>item.projectId&&item.type);
+    if(latestWorkspaceSnapshot&&!initialWorkspaceEvent){try{await applyWorkspaceSnapshot(latestWorkspaceSnapshot,false);refreshActiveProjectTable();if(page!=='detail')scheduleRemoteRender()}catch(error){console.warn('Project record merge failed',error)}}
+    else if(!initialWorkspaceEvent)scheduleRemoteRender();
+  },error=>{console.warn('Project record listener failed',error)});
   window.kindrichLoadingStart?.('Loading workspace...');
   trackedSnapshot('sharedData:all',sharedDataRef,snapshot=>{const snap=sharedDataSnapshot(snapshot);applyWorkspaceSnapshot(snap).then(()=>{if(!initialWorkspaceLoading){scheduleRemoteRender();if(!document.querySelector('.modal.show'))window.refreshActiveProjectTab?.()}}).catch(error=>{console.warn('Shared data sync failed',error);window.firebaseWorkspaceReady=true;if(!loggedIn)render()}).finally(()=>{if(initialWorkspaceLoading){initialWorkspaceLoading=false;window.kindrichLoadingEnd?.()}})},err=>{console.warn('Shared data listener failed',err);window.firebaseWorkspaceReady=true;if(!loggedIn)render();if(initialWorkspaceLoading){initialWorkspaceLoading=false;window.kindrichLoadingEnd?.()}});
   window.plannerEvents=[];
