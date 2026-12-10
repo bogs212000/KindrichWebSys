@@ -3,6 +3,8 @@
     "public": ".",
     "ignore": [
       "firebase.json",
+      "database.rules.json",
+      "**/*.log",
       ".firebaserc",
       "firestore.rules",
       "firestore.rules.migration-draft",
