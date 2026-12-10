@@ -1,0 +1,24 @@
+'use strict';
+const assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm'),C=require('../assets/sync-core');
+let n=0;function test(name,fn){fn();n++;console.log('PASS '+name)}
+const p=(id,amount=10)=>({id,project:'p',amount,remarks:''});
+const operation=(a,b)=>C.changes({purchases:a},{purchases:b});
+const apply=(rows,changes)=>changes.reduce((r,c)=>C.applyChange(r,c),rows);
+test('concurrent unrelated additions survive',()=>{const a=operation([], [p('a')]),b=operation([], [p('b')]);assert.deepEqual(apply(apply([],a),b),[p('a'),p('b')])});
+test('retry uses same ID without doubling amount',()=>{const a=operation([], [p('a')]);assert.deepEqual(apply(apply([],a),a),[p('a')])});
+test('different fields merge',()=>{const a=p('a'),b={...a,amount:20},c={...a,remarks:'confirmed'};assert.deepEqual(apply([c],operation([a],[b])),[{...b,remarks:'confirmed'}])});
+test('same financial field conflict',()=>{const a=p('a');assert.throws(()=>apply([p('a',30)],operation([a],[p('a',20)])),{code:'sync/conflict'})});
+test('stale edit cannot resurrect deleted record',()=>{assert.throws(()=>apply([],operation([p('a')],[p('a',20)])),{code:'sync/conflict'})});
+test('soft-deleted record remains deleted after unrelated edit',()=>{const a=p('a');const result=apply([{...a,deleted:true}],operation([a],[{...a,remarks:'x'}]));assert.equal(result[0].deleted,true)});
+test('pending overlay preserves unrelated server purchase',()=>{const a=p('a');assert.deepEqual(C.overlay({purchases:[p('b')]},[{changes:operation([], [a])}]).purchases,[p('b'),a])});
+test('conflict overlay leaves confirmed server values',()=>{assert.deepEqual(C.overlay({purchases:[p('a',40)]},[{changes:operation([p('a')],[p('a',20)])}]).purchases,[p('a',40)])});
+test('unmodified cached rows are not emitted as writes',()=>{assert.deepEqual(operation([p('a')],[p('a')]),[])});
+test('metadata-only changes do not emit writes',()=>{assert.deepEqual(operation([p('a')],[{...p('a'),updatedAt:'later'}]),[])});
+test('local log retention does not issue cloud deletion',()=>{assert.deepEqual(C.changes({logs:[{id:'old'}]},{logs:[]}),[])});
+test('incompatible scalar settings conflict',()=>{const c=C.changes({tax:1},{tax:2})[0];assert.throws(()=>C.applyChange(3,c),{code:'sync/conflict'})});
+test('financial total preserved under concurrent additions',()=>{const rows=apply(apply([],operation([],[p('a',25)])),operation([],[p('b',35)]));assert.equal(rows.reduce((sum,r)=>sum+r.amount,0),60)});
+test('atomic action plan includes each related module',()=>{const changes=C.changes({purchases:[],expenses:[],vouchering:[]},{purchases:[p('a')],expenses:[p('b')],vouchering:[p('c')]});assert.deepEqual(changes.map(c=>c.key),['purchases','expenses','vouchering'])});
+test('distinct nested arrays conflict instead of silently replacing lines',()=>{const a={id:'a',lines:[1]};assert.throws(()=>C.applyChange([{id:'a',lines:[2]}],C.changes({rows:[a]},{rows:[{id:'a',lines:[3]}]})[0]),{code:'sync/conflict'})});
+test('all inline classic scripts parse',()=>{const h=fs.readFileSync('index.html','utf8');for(const m of h.matchAll(/<script([^>]*)>([\s\S]*?)<\/script>/gi))if(!m[1].includes('module'))new vm.Script(m[2])});
+test('static wiring: durable write precedes drain, transaction precedes removal, explicit ack precedes toast',()=>{const h=fs.readFileSync('index.html','utf8');assert.match(h,/await syncPut\(op\);syncWaiters\.set/);assert.match(h,/await transactSyncOperation\(op\);await syncRemove\(op\.id\)/);assert.match(h,/result\.then\(\(\)=>\{if\(msg\)notifySuccess\(msg\)/);assert.match(h,/connectFirestoreEmulator/);assert.match(h,/connectAuthEmulator/);assert.match(h,/connectDatabaseEmulator/);assert.match(h,/snapshot\.metadata\.fromCache\|\|snapshot\.metadata\.hasPendingWrites/)});
+console.log(`${n} regression checks passed; pure logic/static checks, not emulator integration.`);

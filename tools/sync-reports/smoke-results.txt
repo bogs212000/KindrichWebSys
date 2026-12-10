@@ -1,0 +1,6 @@
+
+> test
+> node tests/smoke.js && node tests/migration-contract.js
+
+KINDRICH smoke checks passed (167 classic script blocks parsed).
+Normalized migration contract checks passed.

@@ -11,7 +11,7 @@ const deployGuard = fs.readFileSync(path.join(root, 'tools/firestore-deploy-guar
 const checkpointVerifier = fs.readFileSync(path.join(root, 'tools/verify-checkpoint.js'), 'utf8');
 const firebaseConfig = JSON.parse(fs.readFileSync(path.join(root, 'firebase.json'), 'utf8').replace(/^\uFEFF/, ''));
 
-assert.match(html, /trackedSnapshot\('sharedData:all',sharedDataRef/);
+assert.match(html, /listen\(sharedDataRef,snapshot/);
 assert.doesNotMatch(html, /(?:getDoc|setDoc|onSnapshot|deleteDoc)\(workspaceRef/);
 assert.match(rules, /match \/workspaces\/main\s*\{\s*allow read, write: if false;/);
 
@@ -53,7 +53,7 @@ assert.match(html, /Orphaned project references/);
 assert.match(html, /kindrichSyncStatus/);
 assert.match(html, /kindrichSyncWrapped/);
 assert.match(html, /getFirebaseSyncState/);
-assert.match(html, /const shouldRender=initialWorkspaceEvent\|\|window\.firebaseWorkspaceReady===false/);
+assert.match(html, /syncServerReady=true;window\.realtimeStatus='live';window\.firebaseWorkspaceReady=true/);
 assert.match(html, /Pending save/);
 assert.match(html, /actorUid/);
 assert.match(migrationRules, /request\.resource\.data\.actorUid == request\.auth\.uid/);

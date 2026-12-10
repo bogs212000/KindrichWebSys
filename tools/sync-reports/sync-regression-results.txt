@@ -1,0 +1,18 @@
+PASS concurrent unrelated additions survive
+PASS retry uses same ID without doubling amount
+PASS different fields merge
+PASS same financial field conflict
+PASS stale edit cannot resurrect deleted record
+PASS soft-deleted record remains deleted after unrelated edit
+PASS pending overlay preserves unrelated server purchase
+PASS conflict overlay leaves confirmed server values
+PASS unmodified cached rows are not emitted as writes
+PASS metadata-only changes do not emit writes
+PASS local log retention does not issue cloud deletion
+PASS incompatible scalar settings conflict
+PASS financial total preserved under concurrent additions
+PASS atomic action plan includes each related module
+PASS distinct nested arrays conflict instead of silently replacing lines
+PASS all inline classic scripts parse
+PASS static wiring: durable write precedes drain, transaction precedes removal, explicit ack precedes toast
+17 regression checks passed; pure logic/static checks, not emulator integration.

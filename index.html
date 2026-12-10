@@ -38,83 +38,7 @@
     window.kindrichSaveFailure=function(message){setSaveIndicator('error',message||'Save failed — retrying',message?0:4500);hideSaveOverlay(0)};
   })();
 </script>
-<script id="kindrich-purchase-outbox">
-(function(){
-  'use strict';
-  // Purchase records get a small durable outbox in addition to the existing
-  // workspace save. This protects an add/edit while the network is slow or
-  // unavailable without changing the existing Purchase workflow.
-  const DB_NAME='kindrich-purchase-outbox-v1',STORE='operations';
-  let processing=false,baseline=new Map(),baselineReady=false;
-  const dbPromise=new Promise((resolve,reject)=>{
-    if(!window.indexedDB){reject(new Error('IndexedDB is unavailable on this device.'));return}
-    const request=indexedDB.open(DB_NAME,1);
-    request.onupgradeneeded=()=>{if(!request.result.objectStoreNames.contains(STORE))request.result.createObjectStore(STORE,{keyPath:'operationId'})};
-    request.onsuccess=()=>resolve(request.result);
-    request.onerror=()=>reject(request.error||new Error('Unable to open the Purchase queue.'));
-  });
-  const clone=value=>JSON.parse(JSON.stringify(value||{}));
-  const fingerprint=value=>JSON.stringify(value||{});
-  const queueStatus=(message,count)=>{
-    let node=document.getElementById('kindrichPurchaseQueueStatus');
-    if(!node){node=document.createElement('div');node.id='kindrichPurchaseQueueStatus';node.setAttribute('role','status');node.setAttribute('aria-live','polite');node.style.cssText='position:fixed;right:22px;top:22px;z-index:1300;max-width:360px;padding:11px 15px;border:1px solid #2c4770;border-radius:10px;background:#101d3b;color:#f4f8ff;box-shadow:0 10px 28px rgba(0,0,0,.3);font-size:13px;font-weight:700;display:none';(document.getElementById('krFeedback')||document.body||document.documentElement).appendChild(node)}
-    node.textContent=message+(count?` (${count} pending)`:'' );node.style.display=message?'block':'none';
-  };
-  async function readAll(){const database=await dbPromise;return new Promise((resolve,reject)=>{const request=database.transaction(STORE,'readonly').objectStore(STORE).getAll();request.onsuccess=()=>resolve(request.result||[]);request.onerror=()=>reject(request.error||new Error('Unable to read the Purchase queue.'))})}
-  async function put(operation){const database=await dbPromise;return new Promise((resolve,reject)=>{const tx=database.transaction(STORE,'readwrite');tx.objectStore(STORE).put(operation);tx.oncomplete=resolve;tx.onerror=()=>reject(tx.error||new Error('Unable to persist the Purchase queue.'))})}
-  async function remove(operationId){const database=await dbPromise;return new Promise((resolve,reject)=>{const tx=database.transaction(STORE,'readwrite');tx.objectStore(STORE).delete(operationId);tx.oncomplete=resolve;tx.onerror=()=>reject(tx.error||new Error('Unable to acknowledge the Purchase queue item.'))})}
-  function projectCompany(record){let project=(db.projects||[]).find(item=>String(item.id)===String(record?.project));return project?.company||company||''}
-  function currentUid(){return window.firebaseAuthUser?.uid||window.firebaseAuth?.currentUser?.uid||db.activeUser||'local-user'}
-  function markPending(count){queueStatus(navigator.onLine===false?'Purchase saved on this device; waiting for internet.':'Purchase pending upload.',count);window.kindrichSaveQueued?.(count);}
-  async function queueRecord(record,operationType){
-    if(!record?.id)return;
-    queueStatus('Saving Purchase…',1);
-    const operation={operationId:'purchase:'+String(record.id),uid:currentUid(),companyId:projectCompany(record),projectId:record.project||record.projectId||'',recordId:String(record.id),operationType,record:clone(record),expectedVersion:Number(record.version||0),createdAt:new Date().toISOString(),retryCount:0,status:'pending'};
-    try{await put(operation);let count=(await readAll()).length;markPending(count)}
-    catch(error){queueStatus('Purchase was changed locally, but the durable upload queue failed. Keep this tab open and retry.',0);console.error('Purchase queue persistence failed',error)}
-  }
-  async function flush(){
-    if(processing||navigator.onLine===false)return;
-    processing=true;
-    try{
-      const operations=await readAll();
-      if(!operations.length){queueStatus('',0);return}
-      markPending(operations.length);
-      for(const operation of operations){
-        if(operation.uid!==currentUid()){queueStatus('Purchase queue is waiting for the original session.',operations.length);continue}
-        try{
-          // The existing save path remains authoritative. A queue item is
-          // removed only after that path has flushed and no pending workspace
-          // remains, so slow writes are never reported as completed early.
-          if(typeof window.uploadPurchaseRecordToFirebase!=='function')throw new Error('Firebase Purchase writer is not ready.');
-          await window.uploadPurchaseRecordToFirebase(operation.record);
-          window.kindrichOwnPurchaseWrites=window.kindrichOwnPurchaseWrites||{};
-          window.kindrichOwnPurchaseWrites[operation.recordId]=Date.now();
-          await remove(operation.operationId);
-        }catch(error){
-          operation.retryCount=Number(operation.retryCount||0)+1;operation.status='pending';operation.lastError=String(error?.message||error);await put(operation);
-          queueStatus(navigator.onLine===false?'Purchase saved on this device; waiting for internet.':'Purchase upload is still pending; it will retry automatically.',operations.length);break;
-        }
-      }
-      const remaining=await readAll();
-      if(!remaining.length){queueStatus('Purchase synced to Firebase.',0);window.kindrichSaveSuccess?.();window.notifySuccess?.('Purchase uploaded successfully');setTimeout(()=>queueStatus('',0),2400)}else markPending(remaining.length);
-    }catch(error){queueStatus('Purchase queue is unavailable; your local record was kept. Retry when ready.',0);console.error('Purchase outbox failure',error)}finally{processing=false}
-  }
-  function seed(workspace){baseline=new Map((workspace?.purchases||[]).filter(row=>row?.id).map(row=>[String(row.id),fingerprint(row)]));baselineReady=true}
-  function queueChanged(workspace){
-    const purchases=Array.isArray(workspace?.purchases)?workspace.purchases:[];
-    if(!baselineReady){seed(workspace);return}
-    purchases.filter(row=>row?.id).forEach(row=>{let id=String(row.id),next=fingerprint(row),existed=baseline.has(id);if(baseline.get(id)!==next){baseline.set(id,next);queueRecord(row,existed?'update':'create')}});
-  }
-  const baseSaveWorkspace=window.saveWorkspaceToFirebase;
-  window.saveWorkspaceToFirebase=function(workspace){queueChanged(workspace);let result=baseSaveWorkspace?.(workspace);setTimeout(()=>flush().catch(()=>{}),1800);return result};
-  const baseApplyWorkspace=window.applyFirebaseWorkspace;
-  if(typeof baseApplyWorkspace==='function')window.applyFirebaseWorkspace=function(workspace){let result=baseApplyWorkspace(workspace);seed(workspace);return result};
-  window.kindrichPurchaseQueue={flush,queueRecord,readAll};
-  window.addEventListener('online',()=>setTimeout(()=>flush().catch(()=>{}),300));
-  setTimeout(()=>{readAll().then(items=>{if(items.length)markPending(items.length);flush().catch(()=>{})}).catch(error=>console.warn('Purchase queue startup failed',error.message))},1200);
-})();
-</script>
+<!-- Legacy kindrich-purchase-outbox replay disabled; existing browser data retained for recovery. -->
 
 <script>
 (function(){
@@ -339,7 +263,7 @@ html{background:var(--bg)}body{background:radial-gradient(circle at 74% -10%,rgb
       <details class="kr-popover account-actions"><summary aria-label="Account menu" title="Account menu"><span id="profileBadge" class="profile-badge"></span><i class="bi bi-chevron-down" aria-hidden="true"></i></summary><div class="kr-menu"><strong id="krUser"></strong><small id="krRole"></small><button class="btn secondary" id="logout"><i class="bi bi-box-arrow-right"></i> Sign out</button></div></details>
     </div>
   </header>
-  <div class="kr-page-title"><div><div class="eyebrow" id="subtitle">Multi-company workspace</div><h1 id="heading">Dashboard</h1><div id="dashboardClock" class="dashboard-clock"></div></div><div class="kr-page-actions"><span class="top-app-version" title="Application deployment version">Version <strong id="appVersion">2026.12.10.2</strong></span><button class="btn" id="add">Add Project</button></div></div>
+  <div class="kr-page-title"><div><div class="eyebrow" id="subtitle">Multi-company workspace</div><h1 id="heading">Dashboard</h1><div id="dashboardClock" class="dashboard-clock"></div></div><div class="kr-page-actions"><span class="top-app-version" title="Application deployment version">Version <strong id="appVersion">2026.12.10.3</strong></span><button class="btn" id="add">Add Project</button></div></div>
   <div id="content"></div>
 </main>
 <section class="login-screen" id="loginScreen">
@@ -357,7 +281,7 @@ html{background:var(--bg)}body{background:radial-gradient(circle at 74% -10%,rgb
 <script src="https://cdn.jsdelivr.net/npm/jszip@3.10.1/dist/jszip.min.js"></script>
 
 <script>
-const KINDRICH_APP_VERSION='2026.12.10.2';
+const KINDRICH_APP_VERSION='2026.12.10.3';
 const appVersionElement=document.getElementById('appVersion');
 if(appVersionElement)appVersionElement.textContent=KINDRICH_APP_VERSION;
 const localDate=d=>{let x=d instanceof Date?d:new Date(d);return `${x.getFullYear()}-${String(x.getMonth()+1).padStart(2,'0')}-${String(x.getDate()).padStart(2,'0')}`},todayLocal=()=>localDate(new Date()),$=id=>document.getElementById(id),num=n=>{let v=String(n??'').replace(/[^0-9.-]/g,'');return Number(v)||0},money=n=>'₱'+num(n).toLocaleString('en-PH',{minimumFractionDigits:2,maximumFractionDigits:2}),preciseMoney=n=>'₱'+num(n).toLocaleString('en-PH',{minimumFractionDigits:0,maximumFractionDigits:15}),esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])),formatMoneyValue=v=>{let s=String(v??'').replace(/[^0-9.]/g,''),parts=s.split('.'),whole=parts.shift()||'';whole=whole.replace(/^0+(?=\d)/,'').replace(/\B(?=(\d{3})+(?!\d))/g,',');return whole+(parts.length?'.'+parts.join('').slice(0,2):'')},formatPreciseMoneyValue=v=>{let s=String(v??'').replace(/,/g,'').replace(/[^0-9.-]/g,''),negative=s.startsWith('-'),clean=s.replace(/-/g,''),parts=clean.split('.'),whole=(parts.shift()||'').replace(/^0+(?=\d)/,'').replace(/\B(?=(\d{3})+(?!\d))/g,','),dec=parts.join('').replace(/[^0-9]/g,'');return (negative?'-':'')+whole+(dec?'.'+dec:'')},moneyInputValue=v=>num(v)?formatMoneyValue(num(v).toFixed(2)):'',preciseMoneyInputValue=v=>v===undefined||v===null||v===''?'':formatPreciseMoneyValue(String(v)),isMoneyField=(key,label='')=>/(amount|budget|cost|rate|mc|price|retention)/i.test(key+' '+label)&&!/percent|qty|quantity|days|extension|duration/i.test(key+' '+label),bindMoneyInputs=(root=document)=>root.querySelectorAll('[data-money]').forEach(el=>{if(el.dataset.moneyBound)return;el.dataset.moneyBound='1';let precise=el.name==='unitCost'||el.dataset.preciseMoney,clean=(preserve=false)=>{let raw=String(el.value??''),trailing=/\.$/.test(raw),formatted=precise?formatPreciseMoneyValue(raw):formatMoneyValue(raw);el.value=preserve&&precise&&trailing&&!formatted.endsWith('.')?formatted+'.':formatted};el.addEventListener('input',()=>clean(true));el.addEventListener('blur',()=>clean());clean()}),bindPreciseMoneyInputs=(root=document)=>root.querySelectorAll('[data-precise-money]').forEach(el=>{if(el.dataset.preciseMoneyBound)return;el.dataset.preciseMoneyBound='1';let clean=(preserve=false)=>{let raw=String(el.value??''),trailing=/\.$/.test(raw),formatted=formatPreciseMoneyValue(raw);el.value=preserve&&trailing&&!formatted.endsWith('.')?formatted+'.':formatted};el.addEventListener('input',()=>clean(true));el.addEventListener('blur',()=>clean());clean()}),uid=()=>crypto.randomUUID?crypto.randomUUID():String(Date.now()+Math.random());
@@ -375,7 +299,7 @@ db.roles.forEach(role=>{if(Array.isArray(role.nav)&&!role.nav.includes('data'))r
 // the authoritative Firestore data is being loaded.
 try{
   const cachedWorkspace=localStorage.getItem('kindrich_project_workspace_v2');
-  if(cachedWorkspace){const parsedWorkspace=JSON.parse(cachedWorkspace);if(parsedWorkspace&&typeof parsedWorkspace==='object'&&!Array.isArray(parsedWorkspace)){db={...blank(),...parsedWorkspace};ensureConfig()}}
+  if(false&&cachedWorkspace){const parsedWorkspace=JSON.parse(cachedWorkspace);if(parsedWorkspace&&typeof parsedWorkspace==='object'&&!Array.isArray(parsedWorkspace)){db={...blank(),...parsedWorkspace};ensureConfig()}}
 }catch(error){console.warn('Local workspace cache restore failed',error)}
 function currentUser(){return db.users.find(u=>u.id===db.activeUser)||db.users[0]||{username:'No user',role:'admin'}}
 function currentRole(){return db.roles.find(r=>r.id===currentUser().role)||db.roles[0]||{name:'Admin',nav:navDefs.map(x=>x[0]),tabs:tabDefs.map(x=>x[0])}}
@@ -457,7 +381,7 @@ function sameDeleteRequest(request,type,id){return String(request?.status||'').t
 function requestDelete(type,id){let key=deleteKey(type),row=(db[key]||[]).find(x=>x.id===id);if(!row){alert('Record not found.');return}let label=deleteLabel(type,id);if(!confirm('Request delete for '+label+'?'))return;db.deleteRequests=db.deleteRequests||[];if(db.deleteRequests.some(x=>sameDeleteRequest(x,type,id))){alert('This data is already requested for deletion.');return}let request={id:uid(),type,recordId:id,label,requestedBy:currentUser().username,requestedAt:new Date().toISOString().slice(0,19).replace('T',' '),status:'Pending'};db.deleteRequests.unshift(request);window.pendingEditUndo={type:'deleteRequest',requestIds:[request.id],label,expires:Date.now()+10000};writeLog('Update','Delete Request',type+': '+label);save()}
 function deleteUser(id){let u=db.users.find(x=>x.id===id);if(!u||db.users.length<=1){alert('At least one user is required.');return}requestDelete('user',id)}
 
-function deleteRole(id){let r=db.roles.find(x=>x.id===id);if(!r||db.roles.length<=1){alert('At least one role is required.');return}if(db.users.some(u=>u.role===id)){alert('This role is assigned to a user. Change the user role first.');return}requestDelete('role',id)}function performDelete(type,id){let key=deleteKey(type),removed=(db[key]||[]).find(x=>x.id===id)||{};if(type==='user'){if(db.users.length<=1){alert('At least one user is required.');return false}db.users=db.users.filter(x=>x.id!==id);if(window.deleteUserFromFirebase)window.deleteUserFromFirebase(id);if(db.activeUser===id)db.activeUser=db.users[0]?.id||'';writeLog('Delete','User',removed.username||id);return true}if(type==='role'){if(db.roles.length<=1){alert('At least one role is required.');return false}if(db.users.some(u=>u.role===id)){alert('This role is assigned to a user. Change the user role first.');return false}db.roles=db.roles.filter(x=>x.id!==id);writeLog('Delete','Role',removed.name||id);return true}const now=new Date().toISOString(),actor=currentUser()?.username||'system',mark=row=>({...row,deleted:true,deletedAt:now,deletedBy:actor,deleteReason:row.deleteReason||'Approved deletion request',previousStatus:row.previousStatus??row.status,updatedAt:now});if(type==='forwarded'&&removed.forwardBatchId){db.forwarded=db.forwarded.map(x=>x.forwardBatchId===removed.forwardBatchId?mark(x):x)}else{db[key]=(db[key]||[]).map(x=>x.id===id?mark(x):x)}writeLog('Delete',type,removed.name||removed.description||removed.category||removed.code||id);if(type==='project'){db.projects=(db.projects||[]).map(x=>x.id===id?mark(x):x);for(let k of ['items','purchases','manpower','manpowerApprovals','expenses','forwarded','canvassing','vouchering','payed','deliveries','heavyEquipment','itemConversions','purchaseRequests','savedRfqs','warranties','sop','generatedExpenses','complianceDocuments'])db[k]=(db[k]||[]).map(x=>String(x.project??x.projectId??'')===String(id)?mark(x):x);if(projectId===id){projectId=null;page='projects'}}return true}
+function deleteRole(id){let r=db.roles.find(x=>x.id===id);if(!r||db.roles.length<=1){alert('At least one role is required.');return}if(db.users.some(u=>u.role===id)){alert('This role is assigned to a user. Change the user role first.');return}requestDelete('role',id)}function performDelete(type,id){let key=deleteKey(type),removed=(db[key]||[]).find(x=>x.id===id)||{};if(type==='user'){if(db.users.length<=1){alert('At least one user is required.');return false}db.users=db.users.filter(x=>x.id!==id);if(db.activeUser===id)db.activeUser=db.users[0]?.id||'';writeLog('Delete','User',removed.username||id);return true}if(type==='role'){if(db.roles.length<=1){alert('At least one role is required.');return false}if(db.users.some(u=>u.role===id)){alert('This role is assigned to a user. Change the user role first.');return false}db.roles=db.roles.filter(x=>x.id!==id);writeLog('Delete','Role',removed.name||id);return true}const now=new Date().toISOString(),actor=currentUser()?.username||'system',mark=row=>({...row,deleted:true,deletedAt:now,deletedBy:actor,deleteReason:row.deleteReason||'Approved deletion request',previousStatus:row.previousStatus??row.status,updatedAt:now});if(type==='forwarded'&&removed.forwardBatchId){db.forwarded=db.forwarded.map(x=>x.forwardBatchId===removed.forwardBatchId?mark(x):x)}else{db[key]=(db[key]||[]).map(x=>x.id===id?mark(x):x)}writeLog('Delete',type,removed.name||removed.description||removed.category||removed.code||id);if(type==='project'){db.projects=(db.projects||[]).map(x=>x.id===id?mark(x):x);for(let k of ['items','purchases','manpower','manpowerApprovals','expenses','forwarded','canvassing','vouchering','payed','deliveries','heavyEquipment','itemConversions','purchaseRequests','savedRfqs','warranties','sop','generatedExpenses','complianceDocuments'])db[k]=(db[k]||[]).map(x=>String(x.project??x.projectId??'')===String(id)?mark(x):x);if(projectId===id){projectId=null;page='projects'}}return true}
 async function confirmDeleteRequest(id){let req=(db.deleteRequests||[]).find(x=>x.id===id);if(!req)return;if(!confirm('Permanently delete '+req.label+'?'))return;if(!await requireAdminDeletePassword())return;if(performDelete(req.type,req.recordId)){req.status='Deleted';req.confirmedBy=currentUser().username;req.confirmedAt=new Date().toISOString().slice(0,19).replace('T',' ');save();window.persistWorkspaceRecordPatch?.('deleteRequests',req).catch(error=>console.warn('Delete request status sync failed',error))}}
 function cancelDeleteRequest(id){let req=(db.deleteRequests||[]).find(x=>x.id===id);if(!req)return;if(!confirm('Cancel delete request for '+req.label+'?'))return;req.status='Cancelled';req.confirmedBy=currentUser().username;req.confirmedAt=new Date().toISOString().slice(0,19).replace('T',' ');writeLog('Update','Delete Request','Cancelled '+req.type+': '+req.label);save();window.persistWorkspaceRecordPatch?.('deleteRequests',req).catch(error=>console.warn('Delete request cancellation sync failed',error))}
 function confirmationList(){let pending=(db.deleteRequests||[]).filter(x=>x.status==='Pending'),history=(db.deleteRequests||[]).filter(x=>x.status!=='Pending').slice(0,20);$('content').innerHTML=cards([['Pending Delete Requests',pending.length,'Waiting confirmation','raw'],['Completed Requests',history.length,'Latest 20','raw'],['Total Requests',(db.deleteRequests||[]).length,'All delete requests','raw'],['Admin Password','Required','Before permanent delete','raw']])+`<section class="panel"><div class="toolbar" style="justify-content:space-between;margin-bottom:14px"><h3 style="margin:0">Requested to Delete</h3><span class="sub">Confirming delete will permanently remove the selected data.</span></div>${table(['Requested At','Requested By','Data Type','Data Name','Status','Actions'],pending.map(x=>[esc(x.requestedAt),esc(x.requestedBy),esc(x.type),esc(x.label),'<span class="pill over">Pending</span>',`<button class="btn danger" style="padding:5px 8px" data-confirm-delete="${esc(x.id)}">Confirm Delete</button> <button class="btn secondary" style="padding:5px 8px" data-cancel-delete="${esc(x.id)}">Cancel</button>`]))}</section><section class="panel"><h3>Delete Request History</h3>${table(['Requested At','Requested By','Data Type','Data Name','Status','Confirmed By'],history.map(x=>[esc(x.requestedAt),esc(x.requestedBy),esc(x.type),esc(x.label),`<span class="pill ${x.status==='Deleted'?'done':'over'}">${esc(x.status)}</span>`,esc(x.confirmedBy||'')]))}</section>`}
@@ -502,7 +426,7 @@ function bindCanvassMultiFields(){let box=$('canvassLines');if(!box)return;let s
 function bindProjectDateFields(){let start=document.querySelector('[name="start"]'),days=document.querySelector('[name="durationDays"]'),extension=document.querySelector('[name="extensionDays"]'),end=document.querySelector('[name="end"]'),budget=document.querySelector('[name="budget"]'),percent=document.querySelector('[name="retentionPercent"]'),retention=document.querySelector('[name="retentionAmount"]');let syncDate=()=>{if(!start||!days||!extension||!end)return;let value=addDays(start.value,num(days.value)+num(extension.value));if(value)end.value=value},syncRetention=()=>{if(budget&&percent&&retention)retention.value=moneyInputValue(num(budget.value)*num(percent.value)/100)};if(start)start.addEventListener('change',syncDate);if(days)days.addEventListener('input',syncDate);if(extension)extension.addEventListener('input',syncDate);[budget,percent].filter(Boolean).forEach(el=>['input','change','keyup'].forEach(evt=>el.addEventListener(evt,syncRetention)));syncDate();syncRetention()}
 function bindPurchaseAmountFields(){let item=document.querySelector('[name="itemId"]'),qty=document.querySelector('[name="qty"]'),cost=document.querySelector('[name="unitCost"]'),amount=document.querySelector('[name="amount"]');if(!item||!qty||!cost||!amount)return;let selectedCost=()=>{let it=linked('items',projectId).find(x=>x.id===item.value)||{};return itemPoMc(it)},sync=()=>{amount.value=preciseMoneyInputValue(num(qty.value)*num(cost.value))};item.addEventListener('change',()=>{cost.value=preciseMoneyInputValue(selectedCost())||'';sync()});[qty,cost].forEach(el=>['input','change','keyup'].forEach(evt=>el.addEventListener(evt,sync)));if(!num(cost.value))cost.value=preciseMoneyInputValue(selectedCost())||'';sync()}
 $('form').onsubmit=e=>{e.preventDefault();let type=formType,key=type==='project'?'projects':type,fd=new FormData(e.target),rec={id:editing||uid()};if(type==='forwarded'&&document.querySelector('[data-forward-lines]')){let direction=String(fd.get('forwardDirection')||'out'),target=String(fd.get('forwardProject')||''),date=String(fd.get('forwardDate')||todayLocal()),remarks=String(fd.get('forwardRemarks')||'').trim(),itemIds=fd.getAll('forwardItemId'),qtys=fd.getAll('forwardQty'),amounts=fd.getAll('forwardAmount'),targetProject=db.projects.find(x=>x.id===target);if(!target||target===projectId){alert('Please select another project.');return}let rows=itemIds.map((itemId,i)=>{let item=linked('items',projectId).find(x=>x.id===itemId)||{};return {itemId:String(itemId||''),item:item.description||'',unit:item.unit||'',qty:num(qtys[i]),amount:num(amounts[i])}}).filter(x=>x.itemId&&x.qty>0&&x.amount>0);if(!rows.length){alert('Please add at least one item with quantity and amount.');return}let batchId=uid(),source=projectId,destination=target;rows.forEach(row=>{let outId=uid(),inId=uid(),common={itemId:row.itemId,item:row.item,unit:row.unit,qty:row.qty,amount:row.amount,date,direction,remarks,forwardBatchId:batchId};db.forwarded.push({...common,id:direction==='out'?outId:inId,project:direction==='out'?source:destination,counterpartyProject:direction==='out'?destination:source});db.forwarded.push({...common,id:direction==='out'?inId:outId,project:direction==='out'?destination:source,counterpartyProject:direction==='out'?source:destination,direction:direction==='out'?'in':'out'});});writeLog('Add','Forwarded',rows.length+' item(s) '+(direction==='out'?'forwarded out':'forwarded in'));$('modal').classList.remove('show');save();return}if(type==='manpower'&&document.querySelector('[data-manpower-lines]')){let dates=fd.getAll('mpDate'),names=fd.getAll('mpName'),roles=fd.getAll('mpRole'),days=fd.getAll('mpDays'),rates=fd.getAll('mpRate'),remarks=fd.getAll('mpRemarks'),prev=editing?db.manpower.find(x=>x.id===editing):null,rows=names.map((name,i)=>({id:editing&&i===0?editing:uid(),project:projectId,date:String(dates[i]||todayLocal()),name:String(name||'').trim(),role:String(roles[i]||'').trim(),days:num(days[i]),rate:num(rates[i]),remarks:String(remarks[i]||'').trim(),approvalStatus:editing&&i===0?(prev?.approvalStatus||'Draft'):'Draft',requestedAt:editing&&i===0?(prev?.requestedAt||''):'',approvedAt:editing&&i===0?(prev?.approvedAt||''):'',approvalBatchId:editing&&i===0?(prev?.approvalBatchId||''):''})).filter(x=>x.name||x.role||x.days||x.rate);if(!rows.length){alert('Please add at least one worker.');return}if(editing){let i=db.manpower.findIndex(x=>x.id===editing);if(i>=0)db.manpower[i]=rows[0];let extra=rows.slice(1);if(extra.length)db.manpower.push(...extra);writeLog('Update','Manpower',rows[0].name+(extra.length?' + '+extra.length+' new worker(s)':''))}else{db.manpower.push(...rows);writeLog('Add','Manpower',rows.length+' worker(s)')}$('modal').classList.remove('show');save();return}if(type==='canvassing'&&document.querySelector('[data-canvass-lines]')){let prev=editing?db.canvassing.find(x=>x.id===editing):{};rec.project=projectId;rec.date=String(fd.get('date')||'').trim();let supplierChoice=String(fd.get('supplier')||'').trim();rec.supplier=supplierChoice==='__manual__'?String(fd.get('supplierManual')||'').trim():supplierChoice;rec.remarks=String(fd.get('remarks')||'').trim();let itemIds=fd.getAll('lineItemId'),qtys=fd.getAll('lineQty'),units=fd.getAll('lineUnit'),costs=fd.getAll('lineUnitCost'),adds=fd.getAll('lineAdditionalAmount'),notes=fd.getAll('lineAdditionalRemarks'),remarks=fd.getAll('lineRemarks');rec.lines=itemIds.map((itemId,i)=>{let it=linked('items',projectId).find(x=>x.id===itemId)||{},qty=num(qtys[i]),unitCost=num(costs[i])||itemPoMc(it),additionalAmount=num(adds[i]),amount=qty*unitCost+additionalAmount;return {itemId:String(itemId||''),item:it.description||'',qty,unit:String(units[i]||it.unit||''),unitCost,additionalAmount,amount,additionalRemarks:String(notes[i]||'').trim(),remarks:String(remarks[i]||'').trim()}}).filter(line=>line.itemId||line.item||line.qty||line.unitCost||line.additionalAmount);if(!rec.lines.length){alert('Please add at least one item to canvass.');return}rec.amount=canvassTotal(rec);rec.approvalStatus=prev.approvalStatus||'Draft';rec.requestedAt=prev.requestedAt||'';rec.approvedAt=prev.approvedAt||'';if(editing){let i=db.canvassing.findIndex(x=>x.id===editing);db.canvassing[i]=rec;writeLog('Update','Canvassing',rec.supplier)}else{db.canvassing.push(rec);writeLog('Add','Canvassing',rec.supplier)}$('modal').classList.remove('show');save();return}if(type!=='project')rec.project=projectId;specs[type].forEach(([k,,kind])=>rec[k]=kind==='number'?num(fd.get(k)):String(fd.get(k)||'').trim());if(type==='project'){rec.retentionAmount=num(rec.budget)*num(rec.retentionPercent)/100;rec.taxPercent=7;rec.taxAmount=num(rec.budget)/1.12*0.07}if(type==='expenses'&&rec.category&&!db.categories.includes(rec.category)){db.categories.push(rec.category);saveCategoryToFirebase(rec.category)}if(type==='purchases'){rec.amount=purchaseAmount(rec);delete rec.retentionPercent;delete rec.retentionAmount}if(type==='canvassing'){let it=linked('items',projectId).find(x=>x.id===rec.itemId)||{};rec.item=it.description||rec.item;rec.unit=rec.unit||it.unit||'';rec.unitCost=num(rec.unitCost)||itemPoMc(it);rec.amount=num(rec.qty)*num(rec.unitCost)+num(rec.additionalAmount);rec.lines=canvassLines(rec);rec.approvalStatus=rec.approvalStatus||'Draft'}if(editing){let i=db[key].findIndex(x=>x.id===editing);db[key][i]=rec;writeLog('Update',type,rec.name||rec.description||rec.category||rec.code||rec.date||rec.id)}else{db[key].push(rec);writeLog('Add',type,rec.name||rec.description||rec.category||rec.code||rec.date||rec.id)}$('modal').classList.remove('show');save()};function del(type,id){requestDelete(type,id)}
-function save(){const refreshDetailAfterSave=loggedIn&&page==='detail'&&!!projectId;localStorage.setItem('kindrich_project_workspace_v2',JSON.stringify(db));if(window.saveWorkspaceToFirebase)window.saveWorkspaceToFirebase(db);let msg=pendingToast;pendingToast='';render();if(refreshDetailAfterSave){requestAnimationFrame(()=>{if(loggedIn&&page==='detail'&&projectId&&typeof detail==='function')detail()})}if(msg)notifySuccess(msg)}function download(name,data,mime){let a=document.createElement('a'),u=URL.createObjectURL(new Blob([data],{type:mime}));a.href=u;a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(u),1000)}
+function save(){const refreshDetailAfterSave=loggedIn&&page==='detail'&&!!projectId;let msg=pendingToast;pendingToast='';const result=window.commitKindrichChanges?window.commitKindrichChanges(db):Promise.reject(new Error('Firebase synchronization is not initialized'));window.kindrichLastBusinessSave=result;result.then(()=>{if(msg)notifySuccess(msg)},error=>{console.error('Business save not confirmed',error);window.kindrichSaveFailure?.('Not saved to Firebase — review sync status')});render();if(refreshDetailAfterSave)requestAnimationFrame(()=>{if(loggedIn&&page==='detail'&&projectId&&typeof detail==='function')detail()});return result}function download(name,data,mime){let a=document.createElement('a'),u=URL.createObjectURL(new Blob([data],{type:mime}));a.href=u;a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(u),1000)}
 function applyFirebaseWorkspace(value){db={...blank(),...value};ensureConfig();enforceConfiguredUser();(db.companies||[]).forEach(item=>{if(item?.id&&item.name&&!companies.some(existing=>String(existing.id)===String(item.id)))companies.push({id:String(item.id),name:String(item.name)})});if(!companies.some(item=>String(item.id)===String(company))&&companies.length)company=companies[0].id;localStorage.setItem('kindrich_project_workspace_v2',JSON.stringify(db));if(!window.kindrichApplyingRemoteSnapshot&&!$('modal').classList.contains('show'))render()}
 function applyFirebaseCategories(values){db.categories=[...new Set(values.filter(Boolean))].sort((a,b)=>a.localeCompare(b));localStorage.setItem('kindrich_project_workspace_v2',JSON.stringify(db));if(!$('modal').classList.contains('show'))render()}
 function saveCategoryToFirebase(category){if(window.saveCategoryToFirebase)window.saveCategoryToFirebase(category)}
@@ -556,7 +480,7 @@ window.addEventListener('DOMContentLoaded',()=>{let nav=document.getElementById(
   recordTable=function(rs){if(tab!=='manpower')return baseRecordTable(rs);return table(['Date','Worker / Crew','Role / Work','Rate','Rate/Day','Vale Date','Vale Amount','Salary','Total Amount','Remarks','Actions'],rs.map(x=>{let vale=num(x.valeAmount),salary=manpowerSalary(x),total=salary+vale;return [esc(x.date),esc(x.name),esc(x.role),num(x.days),money(x.rate),esc(x.valeDate||''),money(vale),money(salary),`<b class="negative">${money(total)}</b>`,esc(x.remarks),buttons('manpower',x.id)]}))};
   function cleanupActivityLogs(){if(!db.logAutoDelete)return false;let cutoff=new Date();cutoff.setMonth(cutoff.getMonth()-1);let before=(db.logs||[]).length;db.logs=(db.logs||[]).filter(log=>{let raw=String(log.date||'').trim(),date=raw?new Date(raw.replace(' ','T')):null;return !raw||isNaN(date)||date>=cutoff});return before!==db.logs.length}
   function bindLogRetentionOption(){let panel=[...document.querySelectorAll('#content .panel')].find(x=>x.querySelector('h3')?.textContent==='Activity Logs');if(!panel)return;let title=panel.querySelector('.config-panel-title');if(!title||document.getElementById('logAutoDelete'))return;title.insertAdjacentHTML('beforeend','<label class="check-chip" style="white-space:nowrap"><input type="checkbox" id="logAutoDelete" '+(db.logAutoDelete?'checked':'')+'> Automatically delete after 1 month</label>');document.getElementById('logAutoDelete').onchange=e=>{db.logAutoDelete=e.target.checked;localStorage.setItem('kindrich_project_workspace_v2',JSON.stringify(db));if(window.saveWorkspaceToFirebase)window.saveWorkspaceToFirebase(db);if(e.target.checked&&cleanupActivityLogs())configuration()}}
-  async function restoreFirebaseBackup(file){if(!window.JSZip)throw new Error('ZIP library is unavailable');if(typeof window.isKindrichAdmin==='function'&&!window.isKindrichAdmin())throw new Error('Only an Admin can restore a Firebase backup.');if(!file||file.size>100*1024*1024)throw new Error('Backup ZIP is missing or larger than the 100 MB safety limit.');let zip=await window.JSZip.loadAsync(file),entries=Object.entries(zip.files).filter(([,entry])=>!entry.dir&&entry.name.toLowerCase().endsWith('.json'));if(!entries.length)throw new Error('The ZIP does not contain JSON backup records.');if(entries.some(([name])=>name.includes('..')||name.includes('\\')))throw new Error('The backup contains an unsafe file path.');let read=async name=>{let entry=zip.files[name];return entry?JSON.parse(await entry.async('string')):null},manifest=await read('manifest.json');if(manifest?.projectId&&manifest.projectId!==firebaseConfig.projectId)throw new Error('This backup belongs to a different Firebase project.');let workspace=await read('firestore/workspaces/main.json');if(!workspace||typeof workspace!=='object'||Array.isArray(workspace))throw new Error('The backup is missing a valid workspace record.');let candidate={...blank(),...workspace},required=['projects','items','purchases','manpower','expenses','canvassing','vouchering','forwarded','payed','users','logs'];required.forEach(key=>{if(!Array.isArray(candidate[key]))candidate[key]=[]});let ids=key=>{let seen=new Set();for(let row of candidate[key]){if(!row||typeof row!=='object'||!row.id||seen.has(row.id))throw new Error('Invalid or duplicate '+key+' record ID found.');seen.add(row.id)}};['projects','items','purchases','manpower','expenses','canvassing','vouchering','forwarded','payed','users','logs'].forEach(ids);let existingUsers=Array.isArray(db.users)?db.users:[];candidate.users=candidate.users.map(user=>{let existing=existingUsers.find(row=>row.id===user.id);return user.password||!existing?.password?user:{...user,password:existing.password}});let summary='Projects: '+candidate.projects.length+'\nMaterials: '+candidate.items.length+'\nPurchases: '+candidate.purchases.length+'\nManpower: '+candidate.manpower.length+'\nExpenses: '+candidate.expenses.length+'\nUsers: '+candidate.users.length+'\nLogs: '+candidate.logs.length;if(!confirm('Restore this validated Firebase backup? Current workspace data will be replaced in this browser and written back to Firebase.\n\n'+summary+'\n\nContinue?'))return false;applyFirebaseWorkspace(candidate);writeLog('Update','Backup Restore','Restored validated Firebase backup ZIP');localStorage.setItem('kindrich_project_workspace_v2',JSON.stringify(db));if(window.persistFirebaseWorkspaceNow)await window.persistFirebaseWorkspaceNow(db);else if(window.saveWorkspaceToFirebase)window.saveWorkspaceToFirebase(db);render();return true}
+  async function restoreFirebaseBackup(file){throw new Error("Restore disabled in synchronization repair build; separate recovery approval required")}
   function bindFirebaseBackup(){let button=document.getElementById('backupFirebase');if(!button)return;if(!button.dataset.bound){button.dataset.bound='1';button.onclick=async()=>{if(!window.downloadFirebaseBackup){alert('Firebase backup is still loading. Please try again.');return}button.disabled=true;button.textContent='Preparing...';try{await window.downloadFirebaseBackup();notifySuccess('Firebase backup downloaded')}catch(error){console.error(error);alert('Firebase backup failed: '+error.message)}finally{button.disabled=false;button.textContent='Backup ZIP'}}}if(!document.getElementById('restoreFirebase')){button.insertAdjacentHTML('afterend','<input id="restoreFirebaseFile" type="file" accept=".zip" hidden><button class="btn secondary" id="restoreFirebase" type="button" title="Upload and restore Firebase backup">Upload Backup ZIP</button>')}let upload=document.getElementById('restoreFirebase'),fileInput=document.getElementById('restoreFirebaseFile');if(upload&&!upload.dataset.bound){upload.dataset.bound='1';upload.onclick=()=>fileInput.click();fileInput.onchange=async()=>{let file=fileInput.files[0];if(!file)return;upload.disabled=true;upload.textContent='Restoring...';try{if(await restoreFirebaseBackup(file))notifySuccess('Firebase backup restored to Firebase')}catch(error){console.error(error);alert('Firebase backup restore failed: '+error.message)}finally{upload.disabled=false;upload.textContent='Upload Backup ZIP';fileInput.value=''}}}}
   configuration=function(){let changed=cleanupActivityLogs();if(changed){localStorage.setItem('kindrich_project_workspace_v2',JSON.stringify(db));if(window.saveWorkspaceToFirebase)window.saveWorkspaceToFirebase(db)}baseConfiguration();bindLogRetentionOption();bindFirebaseBackup()};
   cleanupActivityLogs();
@@ -568,7 +492,7 @@ window.addEventListener('DOMContentLoaded',()=>{let nav=document.getElementById(
   writeLog=function(action,target,details=''){return baseWriteLog(action,target,action==='Update'?editLogDetails(window.editUndoSnapshot,target,details):details)};
   function undoEdit(){let action=window.pendingEditUndo;if(!action||Date.now()>action.expires){window.pendingEditUndo=null;return}window.pendingEditUndo=null;clearInterval(undoTimer);clearTimeout(undoTimeout);if(action.type==='deleteRequest'){let ids=new Set(action.requestIds||[]),before=db.deleteRequests.length;db.deleteRequests=db.deleteRequests.filter(x=>!ids.has(x.id));if(before!==db.deleteRequests.length)writeLog('Update','Delete Request','Undo deletion request for '+action.label);baseSave();return}db[action.type]=JSON.parse(JSON.stringify(action.records));writeLog('Update','Undo Edit','Restored previous '+action.type+' values');baseSave()}
   notifySuccess=function(msg){let toast=document.getElementById('toast');if(!toast)return;clearInterval(undoTimer);clearTimeout(undoTimeout);toast.innerHTML='<span id="toastMessage"></span><span id="toastCountdown"></span><button type="button" id="toastUndo">Undo</button><button type="button" id="toastDismiss" aria-label="Dismiss notification" title="Dismiss">×</button>';let message=document.getElementById('toastMessage'),countdown=document.getElementById('toastCountdown'),undo=document.getElementById('toastUndo'),dismiss=document.getElementById('toastDismiss');message.textContent=msg||'Success';let action=window.pendingEditUndo,close=()=>{window.pendingEditUndo=null;clearInterval(undoTimer);clearTimeout(undoTimeout);clearTimeout(notifySuccess.timer);toast.classList.remove('show');toast.style.pointerEvents='none'};dismiss.onclick=close;if(action&&action.expires>Date.now()){undo.hidden=false;undo.onclick=undoEdit;let tick=()=>{let seconds=Math.max(0,Math.ceil((action.expires-Date.now())/1000));countdown.textContent=' Undo in '+seconds+'s';if(!seconds){clearInterval(undoTimer);window.pendingEditUndo=null;undo.hidden=true;countdown.textContent=''}};tick();undoTimer=setInterval(tick,250);undoTimeout=setTimeout(()=>{window.pendingEditUndo=null;undo.hidden=true;countdown.textContent=''},10100)}else{undo.hidden=true;countdown.textContent='';undo.onclick=null}toast.classList.add('show');toast.style.pointerEvents='auto';toast.onclick=e=>e.stopPropagation();clearTimeout(notifySuccess.timer);notifySuccess.timer=setTimeout(()=>{toast.classList.remove('show');toast.style.pointerEvents='none'},action&&action.expires>Date.now()?10100:2600)};
-  save=function(){if(window.autoApproveManpower){normalizeManpowerApproval();window.autoApproveManpower=false}if(window.manpowerDialogDetails){let payload=window.manpowerDialogDetails,used=new Set,all=(db.manpower||[]).filter(x=>x.project===projectId);payload.details.forEach((detail,index)=>{let target=payload.editingId&&index===0?db.manpower.find(x=>x.id===payload.editingId):null;if(!target){let matches=all.filter(x=>!used.has(x.id)&&x.name===detail.name&&x.date===detail.date&&num(x.days)===detail.days&&num(x.rate)===detail.rate);target=matches[matches.length-1]}if(target){let vale=Math.max(0,detail.valeAmount),hasRates=detail.days>0&&detail.rate>0,salary=hasRates?Math.max(0,detail.days*detail.rate-vale):Math.max(0,detail.totalAmount-vale),total=hasRates?salary+vale:Math.max(0,detail.totalAmount);target.valeDate=vale?detail.valeDate:'';target.valeAmount=vale;target.salary=salary;target.totalAmount=total;target.approvalStatus='Approved';target.approvedAt=target.approvedAt||todayLocal();used.add(target.id)}});window.manpowerDialogDetails=null}if(window.editUndoSnapshot){window.pendingEditUndo={...window.editUndoSnapshot,expires:Date.now()+10000};window.editUndoSnapshot=null}baseSave()};
+  save=function(){if(window.autoApproveManpower){normalizeManpowerApproval();window.autoApproveManpower=false}if(window.manpowerDialogDetails){let payload=window.manpowerDialogDetails,used=new Set,all=(db.manpower||[]).filter(x=>x.project===projectId);payload.details.forEach((detail,index)=>{let target=payload.editingId&&index===0?db.manpower.find(x=>x.id===payload.editingId):null;if(!target){let matches=all.filter(x=>!used.has(x.id)&&x.name===detail.name&&x.date===detail.date&&num(x.days)===detail.days&&num(x.rate)===detail.rate);target=matches[matches.length-1]}if(target){let vale=Math.max(0,detail.valeAmount),hasRates=detail.days>0&&detail.rate>0,salary=hasRates?Math.max(0,detail.days*detail.rate-vale):Math.max(0,detail.totalAmount-vale),total=hasRates?salary+vale:Math.max(0,detail.totalAmount);target.valeDate=vale?detail.valeDate:'';target.valeAmount=vale;target.salary=salary;target.totalAmount=total;target.approvalStatus='Approved';target.approvedAt=target.approvedAt||todayLocal();used.add(target.id)}});window.manpowerDialogDetails=null}if(window.editUndoSnapshot){window.pendingEditUndo={...window.editUndoSnapshot,expires:Date.now()+10000};window.editUndoSnapshot=null}return baseSave()};
   let asideCollapsed=sessionStorage.getItem('kindrich_aside_collapsed')==='1'||(sessionStorage.getItem('kindrich_aside_collapsed')===null&&matchMedia('(min-width:761px) and (max-width:1150px)').matches);
   function setAsideCollapsed(value){asideCollapsed=value;document.body.classList.toggle('aside-collapsed',value);let button=document.getElementById('asideToggle');if(button){button.textContent=value?'›':'‹';button.title=value?'Expand navigation':'Collapse navigation';button.setAttribute('aria-label',button.title);button.setAttribute('aria-expanded',String(!value))}sessionStorage.setItem('kindrich_aside_collapsed',value?'1':'0')}
   setAsideCollapsed(asideCollapsed);
@@ -673,16 +597,20 @@ document.head.insertAdjacentHTML('beforeend','<style>body.aside-collapsed .nav[d
 document.head.insertAdjacentHTML('beforeend','<style>.dashboard-summary .card,.dashboard-summary [data-general-expenses-card]{background:#fff8ed;border-color:#e2b55d;box-shadow:0 7px 20px rgba(181,119,20,.18)}.dashboard-summary .card label{color:#98610d}</style>');
 const baseSelectedMonthlyReport=generateMonthlyExpenseReport;generateMonthlyExpenseReport=function(rows,year,month){let selected=window.dashboardExpenseSeries||{},allRows=[...rows,...generatedExpenseRows().map(x=>({date:x.date,type:'generated',amount:num(x.amount)}))],types=[['purchase','Purchase Items'],['manpower','Manpower'],['other','Other Expenses'],['collected','Amount Collected'],['generated','General Expenses']].filter(([key])=>selected[key]!==false),monthRows=allRows.filter(x=>{let d=new Date(x.date);return d.getFullYear()===num(year)&&String(d.getMonth()+1).padStart(2,'0')===String(month).padStart(2,'0')&&types.some(([key])=>key===x.type)}),daysInMonth=new Date(num(year),num(month),0).getDate(),daily=Array.from({length:daysInMonth},(_,i)=>types.map(([key])=>monthRows.filter(x=>x.type===key&&new Date(x.date).getDate()===i+1).reduce((a,x)=>a+num(x.amount),0))),totals=types.map(([key,label])=>[label,monthRows.filter(x=>x.type===key).reduce((a,x)=>a+num(x.amount),0)]),total=totals.reduce((a,x)=>a+x[1],0),header=types.map(([,label])=>'<th>'+label+'</th>').join(''),body=daily.map((values,i)=>'<tr><td>'+String(year)+'-'+String(month).padStart(2,'0')+'-'+String(i+1).padStart(2,'0')+'</td>'+values.map(v=>'<td>'+money(v)+'</td>').join('')+'</tr>').join(''),totalRow='<tr class="total"><td>Monthly Total</td>'+totals.map(x=>'<td>'+money(x[1])+'</td>').join('')+'</tr>',summary=totals.map(x=>'<div>'+x[0]+'<b>'+money(x[1])+'</b></div>').join(''),doc='<!doctype html><html><head><title>Monthly Expenses/Collected Report</title><style>body{font:13px Arial,sans-serif;color:#18283f;margin:32px}h1{font-size:22px;margin:0 0 5px}.sub{color:#718096}.summary{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:8px;margin:20px 0}.summary div{border:1px solid #dbe3eb;padding:10px}.summary b{display:block;margin-top:5px;font-size:15px}table{width:100%;border-collapse:collapse}th,td{border:1px solid #cfd9e4;padding:7px;text-align:right}th:first-child,td:first-child{text-align:left}th{background:#f1f5f8;font-size:11px}.total td{font-weight:700;background:#f8fafc}@media print{button{display:none}}</style></head><body><button onclick="window.print()">Print / Save as PDF</button><h1>KINDRICH Monthly Expenses/Collected Report</h1><div class="sub">'+monthName(month)+' '+year+' · Selected chart lines only</div><div class="summary">'+summary+'<div>Total Selected<b>'+money(total)+'</b></div></div><table><thead><tr><th>Date</th>'+header+'</tr></thead><tbody>'+body+totalRow+'</tbody></table></body></html>',w=window.open('','_blank');if(!w){alert('Please allow pop-ups to generate the report PDF.');return}w.document.write(doc);w.document.close();w.focus();setTimeout(()=>w.print(),300)};
 </script>
+<script src="assets/sync-core.js"></script>
 <script type="module">
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-app.js";
 import { getAnalytics, isSupported } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-analytics.js";
-import { getAuth, signInWithEmailAndPassword, createUserWithEmailAndPassword, signInAnonymously, signOut, sendPasswordResetEmail, onAuthStateChanged, setPersistence, browserLocalPersistence } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-auth.js";
-import { getDatabase, ref as databaseRef, onValue as onDatabaseValue, set as setDatabaseValue, onDisconnect as onDatabaseDisconnect } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-database.js";
-import { initializeFirestore, getFirestore, doc, onSnapshot, setDoc, getDoc, getDocs, collection, collectionGroup, deleteDoc, deleteField, serverTimestamp, runTransaction, writeBatch, persistentLocalCache, persistentMultipleTabManager } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore.js";
-const firebaseConfig = {apiKey:"AIzaSyAB6PaLqj3sdB7fTdhdCpSrvwIP2HqcQfo",authDomain:"kindrich-8e2bd.firebaseapp.com",projectId:"kindrich-8e2bd",storageBucket:"kindrich-8e2bd.firebasestorage.app",messagingSenderId:"220553109199",appId:"1:220553109199:web:f3119d1fae7f79a31961ba",measurementId:"G-7MRQFJVPF6",databaseURL:"https://kindrich-8e2bd-default-rtdb.asia-southeast1.firebasedatabase.app"};
+import { getAuth, signInWithEmailAndPassword, createUserWithEmailAndPassword, signInAnonymously, signOut, sendPasswordResetEmail, onAuthStateChanged, setPersistence, browserLocalPersistence, connectAuthEmulator } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-auth.js";
+import { getDatabase, ref as databaseRef, onValue as onDatabaseValue, set as setDatabaseValue, onDisconnect as onDatabaseDisconnect, connectDatabaseEmulator } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-database.js";
+import { initializeFirestore, getFirestore, doc, onSnapshot, setDoc, getDoc, getDocs, collection, collectionGroup, deleteDoc, deleteField, serverTimestamp, runTransaction, writeBatch, persistentLocalCache, persistentMultipleTabManager, connectFirestoreEmulator } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore.js";
+const productionFirebaseConfig = {apiKey:"AIzaSyAB6PaLqj3sdB7fTdhdCpSrvwIP2HqcQfo",authDomain:"kindrich-8e2bd.firebaseapp.com",projectId:"kindrich-8e2bd",storageBucket:"kindrich-8e2bd.firebasestorage.app",messagingSenderId:"220553109199",appId:"1:220553109199:web:f3119d1fae7f79a31961ba",measurementId:"G-7MRQFJVPF6",databaseURL:"https://kindrich-8e2bd-default-rtdb.asia-southeast1.firebasedatabase.app"};
+const localSyncDevelopment=!['kindrich-8e2bd.web.app','kindrich-8e2bd.firebaseapp.com'].includes(location.hostname);
+const firebaseConfig=localSyncDevelopment?{apiKey:'demo-key',projectId:'demo-kindrich-sync',authDomain:'demo-kindrich-sync.firebaseapp.com',databaseURL:'http://127.0.0.1:9000?ns=demo-kindrich-sync-default-rtdb',appId:'1:123:web:demo'}:productionFirebaseConfig;
 const firebaseApp = initializeApp(firebaseConfig);
 const realtimeDatabase = getDatabase(firebaseApp);
 const firebaseAuth = getAuth(firebaseApp);
+if(localSyncDevelopment){connectAuthEmulator(firebaseAuth,"http://127.0.0.1:9099",{disableWarnings:true});connectDatabaseEmulator(realtimeDatabase,"127.0.0.1",9000)}
 window.firebaseAuth = firebaseAuth;
 window.firebaseAuthReady = false;
 let firebaseEnrollmentAuth=null;
@@ -690,7 +618,7 @@ window.firebaseAuthenticateLegacyUser=async(email,password)=>{
   const normalizedEmail=String(email||'').trim().toLowerCase(),normalizedPassword=String(password||'');
   if(!normalizedEmail||!normalizedPassword)throw new Error('The user must have an email and an existing password before authentication.');
   if(normalizedPassword.length<6)throw new Error('Firebase passwords must contain at least 6 characters.');
-  if(!firebaseEnrollmentAuth){const enrollmentApp=initializeApp(firebaseConfig,'kindrich-auth-enrollment');firebaseEnrollmentAuth=getAuth(enrollmentApp);await setPersistence(firebaseEnrollmentAuth,browserLocalPersistence);}
+  if(!firebaseEnrollmentAuth){const enrollmentApp=initializeApp(firebaseConfig,'kindrich-auth-enrollment');firebaseEnrollmentAuth=getAuth(enrollmentApp);if(localSyncDevelopment)connectAuthEmulator(firebaseEnrollmentAuth,"http://127.0.0.1:9099",{disableWarnings:true});await setPersistence(firebaseEnrollmentAuth,browserLocalPersistence);}
   let credential;
   try{credential=await createUserWithEmailAndPassword(firebaseEnrollmentAuth,normalizedEmail,normalizedPassword)}
   catch(error){
@@ -704,7 +632,7 @@ window.firebaseAuthenticateLegacyUser=async(email,password)=>{
 window.firebaseVerifyEmailPassword=async(email,password)=>{
   const normalizedEmail=String(email||'').trim().toLowerCase(),normalizedPassword=String(password||'');
   if(!normalizedEmail||!normalizedPassword)throw new Error('Email and password are required.');
-  if(!firebaseEnrollmentAuth){const verificationApp=initializeApp(firebaseConfig,'kindrich-auth-verification');firebaseEnrollmentAuth=getAuth(verificationApp);await setPersistence(firebaseEnrollmentAuth,browserLocalPersistence);}
+  if(!firebaseEnrollmentAuth){const verificationApp=initializeApp(firebaseConfig,'kindrich-auth-verification');firebaseEnrollmentAuth=getAuth(verificationApp);if(localSyncDevelopment)connectAuthEmulator(firebaseEnrollmentAuth,"http://127.0.0.1:9099",{disableWarnings:true});await setPersistence(firebaseEnrollmentAuth,browserLocalPersistence);}
   try{await signInWithEmailAndPassword(firebaseEnrollmentAuth,normalizedEmail,normalizedPassword);return true}
   finally{await signOut(firebaseEnrollmentAuth).catch(()=>{})}
 };
@@ -727,7 +655,7 @@ window.firebaseLegacySignIn = async (email,userId,password) => {
 window.firebaseEnroll = (email,password) => createUserWithEmailAndPassword(firebaseAuth,email,password);
 window.firebaseSignOut = () => signOut(firebaseAuth);
 window.firebaseResetPassword = email => sendPasswordResetEmail(firebaseAuth,email);
-onAuthStateChanged(firebaseAuth,user => { window.firebaseAuthUser = user || null; window.firebaseAuthReady = true; if(window.applyFirebaseAuthUser)window.applyFirebaseAuthUser(user || null); if(user)startFirestoreListeners(); else signInAnonymously(firebaseAuth).catch(error => console.warn("Firebase anonymous authentication setup failed", error)); });
+onAuthStateChanged(firebaseAuth,user => { window.firebaseAuthUser = user || null; window.firebaseAuthReady = true; if(window.applyFirebaseAuthUser)window.applyFirebaseAuthUser(user || null); if(user)startFirestoreListeners(); else {clearSyncListeners();syncOwner=null;window.firebaseWorkspaceReady=false;signInAnonymously(firebaseAuth).catch(error => console.warn("Firebase anonymous authentication setup failed", error));} });
 let firestore;
 try {
   firestore = initializeFirestore(firebaseApp, {localCache: persistentLocalCache({tabManager: persistentMultipleTabManager()})});
@@ -735,6 +663,7 @@ try {
   console.warn("Persistent Firestore cache unavailable; using the default client cache.", error);
   firestore = getFirestore(firebaseApp);
 }
+if(localSyncDevelopment)connectFirestoreEmulator(firestore,"127.0.0.1",8090);
 const sharedDataRef = collection(firestore, "sharedData");
 const sharedFieldRef = key => doc(firestore, "sharedData", key);
 function sharedDataSnapshot(snapshot){
@@ -746,36 +675,10 @@ const plannerEventsRef = collection(firestore, "plannerEvents");
 // Add or replace exactly one purchase inside the project document. The
 // transaction reads the latest server bundle first, so another device adding
 // a different purchase cannot be erased by a stale whole-project snapshot.
-window.uploadPurchaseRecordToFirebase = async record => {
-  if(!record?.project||!record?.id)throw new Error('Purchase is missing its project or record ID.');
-  const projectRef=doc(firestore,'projects',String(record.project));
-  await runTransaction(firestore,async transaction=>{
-    const snapshot=await transaction.get(projectRef),current=snapshot.exists()?snapshot.data():{},rows=Array.isArray(current.purchases)?current.purchases.slice():[],index=rows.findIndex(item=>String(item?.id)===String(record.id));
-    if(index<0)rows.push({...record});else rows[index]={...rows[index],...record};
-    transaction.set(projectRef,{purchases:rows,updatedAt:serverTimestamp()},{merge:true});
-  });
-};
-// Approval changes are small, project-scoped writes. Persist the changed
-// record directly in the project document so another device sees it without
-// waiting for the workspace save queue or risking a stale whole-workspace
-// snapshot overwriting it.
-window.persistProjectRecordPatch = async (projectId,key,record) => {
-  if(!projectId||!key||!record?.id)return;
-  const projectRef=doc(firestore,'projects',String(projectId));
-  return trackedWrite('projects/'+String(projectId)+':'+key+':'+String(record.id),()=>runTransaction(firestore,async transaction=>{
-    const snapshot=await transaction.get(projectRef),current=snapshot.exists()?snapshot.data():{},rows=Array.isArray(current[key])?current[key].slice():[],index=rows.findIndex(item=>String(item?.id)===String(record.id));
-    if(index<0)rows.push({...record});else rows[index]={...rows[index],...record};
-    transaction.set(projectRef,{[key]:rows,updatedAt:serverTimestamp()},{merge:true});
-  }));
-};
-window.persistWorkspaceRecordPatch = async (key,record) => {
-  if(!key||!record?.id)return;
-  return trackedWrite('sharedData/'+key+':'+String(record.id),()=>runTransaction(firestore,async transaction=>{
-    const snapshot=await transaction.get(sharedFieldRef(key)),rows=Array.isArray(snapshot.data()?.value)?snapshot.data().value.slice():[],index=rows.findIndex(item=>String(item?.id)===String(record.id));
-    if(index<0)rows.push({...record});else rows[index]={...rows[index],...record};
-    transaction.set(sharedFieldRef(key),{value:rows,updatedAt:serverTimestamp()},{merge:true});
-  }));
-};
+// These legacy callers follow the same explicit workspace action. The atomic commit owns the writes.
+window.uploadPurchaseRecordToFirebase=()=>Promise.reject(new Error('Legacy purchase replay disabled'));
+window.persistProjectRecordPatch=()=>Promise.resolve(false);
+window.persistWorkspaceRecordPatch=()=>Promise.resolve(false);
 const adsenseScriptId = "kindrich-adsense-loader";
 function applyFirebaseAdsSetting(workspace){
   const enabled = workspace?.adsEnabled === true;
@@ -806,8 +709,8 @@ function diagnosticQuery(key,kind,started,count=0){
 const firestoreWriteQueue=[];let firestoreWriteActive=false;
 function retryableFirestoreWrite(error){const code=String(error?.code||'').toLowerCase(),message=String(error?.message||'').toLowerCase();return !navigator.onLine||['unavailable','deadline-exceeded','aborted','resource-exhausted','network-request-failed'].some(value=>code.includes(value)||message.includes(value))||message.includes('network')||message.includes('offline')||message.includes('failed to fetch')}
 function waitForFirestoreOnline(){if(navigator.onLine)return Promise.resolve();return new Promise(resolve=>window.addEventListener('online',resolve,{once:true}))}
-async function drainFirestoreWriteQueue(){if(firestoreWriteActive)return;firestoreWriteActive=true;while(firestoreWriteQueue.length){const job=firestoreWriteQueue[0];try{await waitForFirestoreOnline();window.kindrichSaveQueued?.(firestoreWriteQueue.length);const result=await job.operation();firestoreWriteQueue.shift();job.resolve(result);window.kindrichSaveSuccess?.()}catch(error){if(retryableFirestoreWrite(error)&&job.attempt<8){job.attempt++;window.kindrichSaveQueued?.(firestoreWriteQueue.length);await new Promise(resolve=>setTimeout(resolve,Math.min(30000,750*Math.pow(2,job.attempt-1))));continue}firestoreWriteQueue.shift();job.reject(error);window.kindrichSaveFailure?.()}}firestoreWriteActive=false}
-function queuedFirestoreWrite(key,operation){return new Promise((resolve,reject)=>{firestoreWriteQueue.push({key,operation,resolve,reject,attempt:0});window.kindrichSaveQueued?.(firestoreWriteQueue.length);drainFirestoreWriteQueue()})}
+async function drainFirestoreWriteQueue(){if(firestoreWriteActive)return;firestoreWriteActive=true;while(firestoreWriteQueue.length){const job=firestoreWriteQueue[0];try{await waitForFirestoreOnline();window.kindrichSaveQueued?.(firestoreWriteQueue.length);if(firebaseAuth.currentUser?.uid!==job.uid)throw Object.assign(new Error("Original account required"),{code:"sync/account"});const result=await job.operation();firestoreWriteQueue.shift();job.resolve(result);}catch(error){if(retryableFirestoreWrite(error)&&job.attempt<8){job.attempt++;window.kindrichSaveQueued?.(firestoreWriteQueue.length);await new Promise(resolve=>setTimeout(resolve,Math.min(30000,750*Math.pow(2,job.attempt-1))+Math.random()*500));continue}firestoreWriteQueue.shift();job.reject(error);window.kindrichSaveFailure?.()}}firestoreWriteActive=false}
+function queuedFirestoreWrite(key,operation){return new Promise((resolve,reject)=>{firestoreWriteQueue.push({key,operation,resolve,reject,attempt:0,uid:firebaseAuth.currentUser?.uid});window.kindrichSaveQueued?.(firestoreWriteQueue.length);drainFirestoreWriteQueue()})}
 async function trackedRead(key,operation){const started=performance.now();window.kindrichLoadingStart?.('Loading data...');try{const result=await operation();diagnosticQuery(key,'read',started,result?.docs?.length||1);return result}catch(error){diagnosticQuery(key,'read',started);if(diagnosticsEnabled)console.warn('[Firestore] read failed',key,error);throw error}finally{window.kindrichLoadingEnd?.('read')}}
 async function trackedWrite(key,operation){const started=performance.now();window.kindrichLoadingStart?.('Saving data...');firestoreDiagnostics.writes++;const entry=firestoreDiagnostics.queries[key]||{readCalls:0,documentsRead:0,writeAttempts:0,failures:0,lastMs:0};entry.writeAttempts++;firestoreDiagnostics.queries[key]=entry;try{const result=await queuedFirestoreWrite(key,operation);entry.lastMs=Math.round(performance.now()-started);if(diagnosticsEnabled)console.debug('[Firestore] write',key,{durationMs:entry.lastMs});return result}catch(error){firestoreDiagnostics.writeFailures++;entry.failures++;if(diagnosticsEnabled)console.warn('[Firestore] write failed',key,error);throw error}finally{window.kindrichLoadingEnd?.('save')}}
 window.authorizeFirebaseUser = user => {
@@ -903,7 +806,7 @@ function buildRealtimeChartData(workspace){
 }
 function scheduleRealtimeSummary(workspace){
   clearTimeout(realtimeSummaryTimer);
-  realtimeSummaryTimer=setTimeout(()=>{const source=workspace||db,summary={...buildRealtimeSummary(source),charts:buildRealtimeChartData(source)};enrichRealtimeProjectSummaries(summary,source);const fingerprint=JSON.stringify(summary);if(fingerprint===realtimeSummaryFingerprint)return;realtimeSummaryFingerprint=fingerprint;window.realtimeSummary=summary;window.realtimeNavBadges=summary.notifications||null;window.realtimeStatus='local';window.refreshRealtimeSummary?.();window.refreshRealtimeNavBadges?.()},500);
+  realtimeSummaryTimer=setTimeout(()=>{const source=workspace||db,summary={...buildRealtimeSummary(source),charts:buildRealtimeChartData(source)};enrichRealtimeProjectSummaries(summary,source);const fingerprint=JSON.stringify(summary);if(fingerprint===realtimeSummaryFingerprint)return;realtimeSummaryFingerprint=fingerprint;window.realtimeSummary=summary;window.realtimeNavBadges=summary.notifications||null;window.refreshRealtimeSummary?.();window.refreshRealtimeNavBadges?.()},500);
 }
 window.scheduleRealtimeSummary=scheduleRealtimeSummary;
 function enrichRealtimeProjectSummaries(summary,workspace){
@@ -935,7 +838,7 @@ const originalTotalsForRealtimeSummary=totals;
 totals=function(project){const live=window.realtimeSummary?.projects?.[project?.id];if(!live)return originalTotalsForRealtimeSummary(project);return {...originalTotalsForRealtimeSummary(project),...live}};
 const originalExpenseEntriesForRealtime=expenseEntries;
 expenseEntries=function(){const live=window.realtimeSummary?.charts?.[company]?.records;if(Array.isArray(live))return live;return originalExpenseEntriesForRealtime()};
-scheduleRealtimeSummary(db);
+// Initial totals are calculated after confirmed data loads.
 let applyingRemote = false;
 let permanentSaveError = null;
 let saveInFlight=false;
@@ -1060,110 +963,24 @@ function saveLogDocuments(workspace){
   }));
 }
 window.saveLogToFirebase = log => {
-  if(!log?.id)return Promise.resolve();
+  if(!log?.id)return Promise.reject(new Error('Log ID required'));
   const fingerprint=documentFingerprint(log);
   if(lastDocumentFingerprints.logs.get(log.id)===fingerprint)return Promise.resolve();
   return trackedWrite('logs/'+log.id,()=>setDoc(doc(firestore, "logs", log.id), {...log, updatedAt:serverTimestamp()}, { merge: true })).then(()=>lastDocumentFingerprints.logs.set(log.id,fingerprint));
 };
 window.deleteProjectFromFirebase = projectId => trackedWrite('projects/'+projectId+':delete',()=>deleteDoc(doc(firestore, "projects", projectId))).then(()=>lastDocumentFingerprints.projects.delete(projectId)).catch(err => console.warn("Project delete failed", err));
 window.deleteUserFromFirebase = userId => trackedWrite('users/'+userId+':delete',()=>deleteDoc(doc(firestore, "users", userId))).then(()=>lastDocumentFingerprints.users.delete(userId)).catch(err => console.warn("User delete failed", err));
-window.saveWorkspaceToFirebase = workspace => {
-  permanentSaveError=null;
-  scheduleRealtimeSummary(workspace);
-  persistLocalWorkspaceCache(workspace).catch(()=>{});
-  if (applyingRemote) return;
-  pendingWorkspace=cleanWorkspace(workspace);
-  // Keep the newest local state visible while Firebase is offline or the
-  // write is waiting in the queue. A remote listener can otherwise replay an
-  // older snapshot and make a just-added record briefly disappear.
-  optimisticWorkspace=pendingWorkspace;
-  optimisticWorkspaceKeys=Object.keys(pendingWorkspace).filter(key=>key!=='updatedAt'&&key!=='activeUser');
-  window.kindrichOptimisticWorkspace=optimisticWorkspace;
-  window.kindrichOptimisticWorkspaceKeys=optimisticWorkspaceKeys;
-  persistOfflineWorkspace(pendingWorkspace).catch(()=>{});
-  clearTimeout(window.kindrichSaveTimer);
-  window.kindrichSaveTimer = setTimeout(flushWorkspaceSave, 250);
-};
-window.persistFirebaseWorkspaceNow = async workspace => {
-  if (applyingRemote) return;
-  permanentSaveError=null;
-  pendingWorkspace=cleanWorkspace(workspace);
-  optimisticWorkspace=pendingWorkspace;optimisticWorkspaceKeys=Object.keys(pendingWorkspace).filter(key=>key!=='updatedAt'&&key!=='activeUser');window.kindrichOptimisticWorkspace=optimisticWorkspace;window.kindrichOptimisticWorkspaceKeys=optimisticWorkspaceKeys;
-  await persistOfflineWorkspace(pendingWorkspace);
-  clearTimeout(window.kindrichSaveTimer);
-  await flushWorkspaceSave();
-};
-async function flushWorkspaceSave(){
-  if(saveInFlight||!pendingWorkspace||permanentSaveError)return;
-  const clean=pendingWorkspace;pendingWorkspace=null;
-  const fingerprint=documentFingerprint(clean);
-  if(lastWorkspaceFingerprint===fingerprint&&window.kindrichWorkspaceSplitReady===true){if(pendingWorkspace)window.kindrichSaveTimer=setTimeout(flushWorkspaceSave,700);return}
-  const keys=[...new Set([...Object.keys(clean),...lastWorkspaceFields.keys()])];
-  const changedKeys=keys.filter(key=>{
-    const changed=documentFingerprint(clean[key])!==lastWorkspaceFields.get(key);
-    // Before the split migration completes, clear the legacy project arrays
-    // once. Afterward, skip unchanged project collections entirely.
-    return changed||(!window.kindrichWorkspaceSplitReady&&projectDocumentCollections.has(key));
-  });
-  if(!changedKeys.length){lastWorkspaceFingerprint=fingerprint;if(pendingWorkspace)window.kindrichSaveTimer=setTimeout(flushWorkspaceSave,700);return}
-  saveInFlight=true;
-  try{
-    // Save project bundles before shared fields so a new project is visible
-    // with its records on other devices.
-    const projectDataChanged=changedKeys.includes('projects')||changedKeys.some(key=>projectDocumentCollections.has(key));
-    await Promise.all([
-      projectDataChanged?saveProjectDocuments(clean):Promise.resolve(),
-      changedKeys.includes('users')||changedKeys.includes('roles')?saveUserDocuments(clean):Promise.resolve(),
-      changedKeys.includes('logs')?saveLogDocuments(clean):Promise.resolve()
-    ]);
-    const sharedKeys=changedKeys.filter(key=>key!=='projects'&&!projectDocumentCollections.has(key)&&key!=='__projectCollectionsSplit');
-    for(const key of sharedKeys){
-      await trackedWrite('sharedData/'+key,()=>setDoc(sharedFieldRef(key),{value:clean[key]??null,updatedAt:serverTimestamp()},{merge:true}));
-    }
-    changedKeys.forEach(key=>lastWorkspaceFields.set(key,documentFingerprint(clean[key])));
-    lastWorkspaceFingerprint=fingerprint;
-    window.kindrichWorkspaceSplitReady=true;
-    if(!pendingWorkspace){
-      await clearOfflineWorkspace();
-      if(!pendingWorkspace){window.setFirebaseSyncStatus?.('synced','Synced');window.kindrichSaveSuccess?.()}
-    }
-  }catch(err){
-    pendingWorkspace=pendingWorkspace||clean;
-    const code=String(err?.code||'').toLowerCase(),message=String(err?.message||'').toLowerCase();
-    if(code.includes('permission-denied')||message.includes('missing or insufficient permissions')){
-      permanentSaveError=err;
-      window.setFirebaseSyncStatus?.('error','Permission required — sign in again or ask an administrator to authenticate this account.');
-      window.kindrichSaveFailure?.('Save paused — permission required');
-      console.warn('Workspace save stopped because Firebase rejected the current account',err);
-    }else{
-      window.setFirebaseSyncStatus?.('error','Save failed');
-      window.kindrichSaveFailure?.();
-      console.warn("Workspace save failed",err);
-    }
-  }finally{
-    saveInFlight=false;
-    if(pendingWorkspace&&!permanentSaveError){clearTimeout(window.kindrichSaveTimer);window.kindrichSaveTimer=setTimeout(flushWorkspaceSave,250)}
-  }
-}
+// Full-workspace upload and automatic replay intentionally retired.
+window.saveWorkspaceToFirebase = ()=>Promise.resolve(false); // legacy automatic callers intentionally do not write
+window.persistFirebaseWorkspaceNow = workspace=>window.commitKindrichChanges(workspace);
+async function flushWorkspaceSave(){return window.retryPendingWorkspaceSave?.()}
 window.flushWorkspaceSave=flushWorkspaceSave;
-async function resumeOfflineWorkspaceSave(){const queued=await readOfflineWorkspace();if(!queued?.workspace||pendingWorkspace||applyingRemote)return;pendingWorkspace=cleanWorkspace(queued.workspace);optimisticWorkspace=pendingWorkspace;optimisticWorkspaceKeys=Object.keys(pendingWorkspace).filter(key=>key!=='updatedAt'&&key!=='activeUser');window.kindrichOptimisticWorkspace=optimisticWorkspace;window.kindrichOptimisticWorkspaceKeys=optimisticWorkspaceKeys;window.kindrichSaveQueued?.(1);await flushWorkspaceSave()}
+async function resumeOfflineWorkspaceSave(){return window.retryPendingWorkspaceSave?.()}
 window.resumeOfflineWorkspaceSave=resumeOfflineWorkspaceSave;
-window.retryPendingWorkspaceSave=async()=>{
-  if(!loggedIn||!firebaseAuth.currentUser||applyingRemote||saveInFlight)return;
-  permanentSaveError=null;
-  if(pendingWorkspace)await flushWorkspaceSave();
-  else await resumeOfflineWorkspaceSave();
-};
-window.addEventListener('online',()=>setTimeout(()=>resumeOfflineWorkspaceSave().catch(()=>{}),250));
-setTimeout(()=>resumeOfflineWorkspaceSave().catch(()=>{}),1200);
 window.saveCategoryToFirebase = () => {
   if (window.getWorkspaceData) window.saveWorkspaceToFirebase(window.getWorkspaceData());
 };
-window.saveRolesToFirebase = roles => {
-  if (!Array.isArray(roles)) return Promise.resolve();
-  const payload=JSON.parse(JSON.stringify(roles));
-  return trackedWrite('sharedData/roles',()=>setDoc(sharedFieldRef('roles'),{value:payload,updatedAt:serverTimestamp()},{merge:true}));
-};
+window.saveRolesToFirebase = ()=>window.kindrichLastBusinessSave||Promise.reject(new Error('No explicit role save pending')); 
 let projectDocumentRows=[],projectRecordRows=[],projectDocumentsListenerStarted=false,projectDocumentsLoaded=false,latestWorkspaceSnapshot=null,projectDocumentsReadyResolve=()=>{};
 const projectDocumentsReady=new Promise(resolve=>{projectDocumentsReadyResolve=resolve});
 function mergeProjectDocuments(workspace){let nested=[...projectDocumentCollections],rows=projectDocumentRows.map(x=>({id:x.id,data:x.data||{}}));if(!rows.length)return workspace;let projectRows=rows.map(({id,data})=>{let project={...data};nested.forEach(key=>delete project[key]);return {...project,id:project.id||id}}),merge=(current,incoming)=>{let result=Array.isArray(current)?[...current]:[],byId=new Map(result.map((x,i)=>[x?.id,i]));incoming.forEach(x=>{if(!x)return;let index=x.id&&byId.get(x.id);if(index===undefined){result.push(x);if(x.id)byId.set(x.id,result.length-1);return}let existing=result[index];Object.keys(x).forEach(key=>{if((existing[key]===undefined||existing[key]===null||existing[key]==='')&&x[key]!==undefined&&x[key]!==null&&x[key]!=='')existing[key]=x[key]})});return result};workspace.projects=merge(workspace.projects,projectRows);nested.forEach(key=>{let incoming=rows.flatMap(({id,data})=>{let projectKey=data.id||id;return Array.isArray(data[key])?data[key].map(record=>({...record,project:record.project||record.projectId||projectKey})):[]});workspace[key]=merge(workspace[key],incoming)});return workspace}
@@ -1303,7 +1120,7 @@ async function reconcileDailyProjectCache(cachedWorkspace){
   }catch(error){console.warn('Daily project cache reconciliation failed',error);window.kindrichDailyCacheReconcileError=String(error?.message||error)}finally{window.kindrichDailyCacheReconcileInFlight=false}
 }
 async function readLatestLocalWorkspaceCacheRecord(){let fallback=null;try{const raw=localStorage.getItem('kindrich_local_cache_snapshot');if(raw)fallback=JSON.parse(raw)}catch{}const database=await offlineWorkspaceDbPromise;if(!database)return fallback;return new Promise(resolve=>{try{const request=database.transaction('cache','readonly').objectStore('cache').openCursor(null,'prev');request.onsuccess=event=>resolve(event.target.result?.value||fallback);request.onerror=()=>resolve(fallback)}catch{resolve(fallback)}})}
-window.getKindrichLocalCacheStatus=async()=>{
+window.getLegacyKindrichLocalCacheStatus=async()=>{
   const raw=localStorage.getItem('kindrich_project_workspace_v2'),local=readCachedWorkspaceForReconciliation(),record=await readLatestLocalWorkspaceCacheRecord(),pending=await readOfflineWorkspace(),queueCount=firestoreWriteQueue.length;
   const pendingCount=(pending?.workspace?1:0)+queueCount,active=saveInFlight||Boolean(pendingWorkspace)||queueCount>0;
   const status=!navigator.onLine?'offline':active?'syncing':pendingCount?'pending':window.firebaseWorkspaceReady&&window.realtimeStatus==='live'?'synced':'connecting';
@@ -1311,150 +1128,59 @@ window.getKindrichLocalCacheStatus=async()=>{
   return {status,message:status==='synced'?'Local cache is synchronized with Firebase.':status==='syncing'?'Uploading queued local data...':status==='pending'?'Local data is waiting to upload.':status==='offline'?'Offline; data remains saved locally.':'Waiting for Firebase synchronization...',localCache:Boolean(raw||record?.workspace),cacheUpdatedAt:record?.updatedAt?new Date(record.updatedAt).toLocaleString():'Available locally',pending:Boolean(pending?.workspace||pendingWorkspace),pendingCount,counts,online:navigator.onLine,realtime:window.realtimeStatus||'connecting'};
 };
 window.getKindrichLocalCacheGroup=async key=>{const local=readCachedWorkspaceForReconciliation(),record=await readLatestLocalWorkspaceCacheRecord(),pending=await readOfflineWorkspace(),source=local||pending?.workspace||record?.workspace||{},rows=Array.isArray(source?.[key])?source[key]:[];return rows.map(row=>{const copy=JSON.parse(JSON.stringify(row||{}));if(key==='users')delete copy.password;return copy})};
-window.syncKindrichLocalData=async()=>{if(window.persistFirebaseWorkspaceNow&&window.getWorkspaceData)await window.persistFirebaseWorkspaceNow(window.getWorkspaceData());await resumeOfflineWorkspaceSave();await reconcileDailyProjectCache(readCachedWorkspaceForReconciliation())};
-function scheduleDailyProjectCacheReconciliation(cachedWorkspace){setTimeout(()=>reconcileDailyProjectCache(cachedWorkspace).catch(error=>console.warn('Daily project cache reconciliation failed',error)),900)}
+window.syncKindrichLocalData=async()=>window.retryPendingWorkspaceSave?.();
+function scheduleDailyProjectCacheReconciliation(){ /* administrative recovery only */ }
 let initialWorkspaceEvent=true;
 function restoreBrowserLogin(workspace){let storedUser=localStorage.getItem(browserLoginKey),account=storedUser&&(workspace.users||[]).find(x=>x.id===storedUser);if(account){workspace.activeUser=account.id;loggedIn=true;sessionStorage.setItem('kindrich_logged_in','1')}else if(storedUser){localStorage.removeItem(browserLoginKey);loggedIn=false;sessionStorage.removeItem('kindrich_logged_in')}}
-async function applyWorkspaceSnapshot(snap,forceRender=false){
-  if(!snap.exists()){
-    window.firebaseWorkspaceReady=true;
-    if(!loggedIn)render();
-    return;
-  }
-  latestWorkspaceSnapshot=snap;
-  let workspace=snap.data();
-  const cachedWorkspaceForDaily=initialWorkspaceEvent?readCachedWorkspaceForReconciliation():null;
-  if(projectDocumentsListenerStarted&&!projectDocumentsLoaded)await projectDocumentsReady;
-  window.kindrichWorkspaceSplitReady=workspace.__projectCollectionsSplit===true;
-  if(!projectDocumentsListenerStarted&&(!projectDocumentsLoaded||initialWorkspaceEvent)){
-    try{
-      const projectSnapshot=await trackedRead('projects:fallback',()=>getDocs(collection(firestore,"projects")));
-      projectDocumentRows=projectSnapshot.docs.map(item=>({id:item.id,data:item.data()}));
-    }catch(error){console.warn('Project fallback load failed',error)}
-  }
-  let merged=cleanWorkspace(mergeProjectDocuments(workspace));
-  const optimistic=window.kindrichOptimisticWorkspace,optimisticKeys=Array.isArray(window.kindrichOptimisticWorkspaceKeys)?window.kindrichOptimisticWorkspaceKeys:[];
-  if(optimistic){
-    const confirmed=optimisticKeys.length&&optimisticKeys.every(key=>documentFingerprint(merged[key])===documentFingerprint(optimistic[key]));
-    if(!confirmed)optimisticKeys.forEach(key=>{if(Object.prototype.hasOwnProperty.call(optimistic,key))merged[key]=optimistic[key]});
-    if(confirmed&&!snap.metadata?.hasPendingWrites){optimisticWorkspace=null;optimisticWorkspaceKeys=[];window.kindrichOptimisticWorkspace=null;window.kindrichOptimisticWorkspaceKeys=[]}
-  }
-  if(initialWorkspaceEvent){
-    persistLocalWorkspaceCache(cachedWorkspaceForDaily||merged).catch(()=>{});
-    // Render the application first. The project-collection repair continues in
-    // the background and cannot hold the refresh on a saving overlay.
-    setTimeout(()=>migrateCurrentProjectsToCollection(merged).catch(error=>console.warn('Project collection migration failed',error)),0);
-    scheduleDailyProjectCacheReconciliation(cachedWorkspaceForDaily);
-  }
-  applyFirebaseAdsSetting(merged);
-  restoreBrowserLogin(merged);
-  primeDocumentFingerprints(merged);
-   lastWorkspaceFingerprint=documentFingerprint(merged);
-   primeWorkspaceFields(merged);
-  applyingRemote=true;
-  try{window.kindrichApplyingRemoteSnapshot=true;if(window.applyFirebaseWorkspace)window.applyFirebaseWorkspace(merged)}finally{window.kindrichApplyingRemoteSnapshot=false;applyingRemote=false}
-  // A project document can be soft-deleted without changing the shared
-  // workspace document. Keep the receiving device's active view in sync.
-  if(projectId&&!(merged.projects||[]).some(item=>String(item?.id||'')===String(projectId)&&!item?.deleted)){
-    projectId=null;
-    if(page==='detail')page='projects';
-  }
-  const shouldRender=initialWorkspaceEvent||window.firebaseWorkspaceReady===false||forceRender;
-  initialWorkspaceEvent=false;
-  if(shouldRender){window.firebaseWorkspaceReady=true;render()}
+// Operation-level sync: one explicit form action = one durable, atomic transaction.
+const syncCore=window.KindrichSyncCore;
+const syncStorePromise=new Promise((resolve,reject)=>{const r=indexedDB.open('kindrich-operation-sync-v1',1);r.onupgradeneeded=()=>r.result.createObjectStore('operations',{keyPath:'id'});r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error);r.onblocked=()=>reject(new Error('Operation storage blocked'))});
+syncStorePromise.catch(error=>console.error('Sync storage unavailable',error));
+function syncStorage(mode,fn){return syncStorePromise.then(database=>new Promise((resolve,reject)=>{const tx=database.transaction('operations',mode),req=fn(tx.objectStore('operations'));tx.oncomplete=()=>resolve(req?.result);tx.onerror=tx.onabort=()=>reject(tx.error||new Error('Operation storage failed'))}))}
+const syncAll=()=>syncStorage('readonly',store=>store.getAll());
+const syncPut=op=>syncStorage('readwrite',store=>store.put(op));
+const syncRemove=id=>syncStorage('readwrite',store=>store.delete(id));
+const syncIdentity=()=>{const u=firebaseAuth.currentUser,account=(db.users||[]).find(x=>x.id===db.activeUser);return u&&!u.isAnonymous&&loggedIn&&account?.authUid===u.uid?u.uid:null};
+let syncBaseline=null,syncConfirmed=null,syncOps=[],syncRunning=false,syncError='',syncLastAck=null,syncServerReady=false,syncEpoch=0,syncListeners=[],syncProjectListeners=new Map(),syncRecordReady=new Set(),syncShared=null,syncProjectsReady=false,syncOwner=null,syncCapture=Promise.resolve(),syncDeferred=false,syncLocalReady=false;
+const syncWaiters=new Map();
+const syncChannel=typeof BroadcastChannel==='function'?new BroadcastChannel('kindrich-operation-sync-v1'):null;
+function syncStatus(){const identity=syncIdentity(),ops=syncOps.filter(o=>o.uid===identity),conflicts=ops.filter(o=>o.status==='conflict').length,failed=ops.filter(o=>o.status==='failed').length;const label=syncError?'Sync error':!navigator.onLine?'Offline':conflicts?'Conflict detected':failed?'Sync failed':syncRunning?'Syncing…':ops.length?`${ops.length} pending`:syncServerReady&&identity&&syncLocalReady?'Server data received':'Connecting…';window.setFirebaseSyncStatus?.(syncError||conflicts||failed?'error':!navigator.onLine?'offline':syncRunning||ops.length?'saving':'connecting',label);const indicator=document.getElementById('kindrichSyncStatus');if(indicator){indicator.title='Click for synchronization details';indicator.tabIndex=0;indicator.setAttribute('role','button');indicator.onclick=showSyncDetails;indicator.onkeydown=e=>{if(e.key==='Enter'||e.key===' ')showSyncDetails()}}}
+function showSyncDetails(){const who=syncIdentity(),ops=syncOps.filter(o=>o.uid===who),d=document.createElement('dialog');d.style.cssText='max-width:600px;width:90%;border:1px solid #dbe3eb;border-radius:12px;padding:20px;color:#18283f;background:white';const heading=document.createElement('h3');heading.textContent='Synchronization details';d.append(heading);const info=document.createElement('p');info.textContent=`Pending: ${ops.length} · Last acknowledgement: ${syncLastAck||'None this session'} · ${syncError|| (navigator.onLine?'Network available (not proof of Firebase connectivity)':'Offline')}`;d.append(info);for(const op of ops){const p=document.createElement('p');p.textContent=`${op.id} · ${op.status} · ${op.changes.map(c=>c.key).join(', ')} · ${op.error||''}`;d.append(p)}for(const [label,action] of [['Retry eligible operations',()=>window.retryPendingWorkspaceSave()],['Export diagnostic summary',()=>download('sync-diagnostics.json',JSON.stringify(ops.map(({id,status,error,createdAt,retries,changes})=>({id,status,error,createdAt,retries,modules:changes.map(c=>c.key)})),null,2),'application/json')],['Close',()=>d.close()]]){const b=document.createElement('button');b.textContent=label;b.className='btn';b.onclick=()=>Promise.resolve(action()).catch(e=>console.error(e));d.append(b)}d.onclose=()=>d.remove();document.body.append(d);d.showModal()}
+async function reloadSyncOps(){const uid=syncIdentity(),epoch=syncEpoch;const all=await syncAll();if(epoch!==syncEpoch||uid!==syncIdentity())return;syncOps=all.filter(o=>o.firebaseProject===firebaseConfig.projectId&&o.uid===uid).sort((a,b)=>a.createdAt-b.createdAt||a.id.localeCompare(b.id));syncStatus()}
+function syncPath(c,workspace){if(c.key==='projects')return {path:['projects',c.id],kind:'project'};if(projectDocumentCollections.has(c.key)&&c.id){const row=c.after||c.before,project=(workspace.projects||[]).find(p=>recordBelongsToProject(row,p));if(project&&c.before&&c.after&&!recordBelongsToProject(c.before,project))throw new Error('Record project move requires separate review');if(project)return {path:['projects',String(project.id),'records',projectRecordDocId(c.key,c.id)],parent:['projects',String(project.id)],kind:'record',projectId:String(project.id)};if(row?.project||row?.projectId)throw new Error('Unresolved project reference: '+c.key+'/'+c.id)}return {path:['sharedData',c.key],kind:'shared',mirror:['users','logs'].includes(c.key)&&c.id?[c.key,c.id]:null}}
+function syncRecordValue(value,c){if(!value)return null;const clean={...value};delete clean.updatedAt;delete clean.projectId;delete clean.recordType;delete clean.recordStorage;if(c.key==='users'&&clean.authUid)delete clean.password;return clean}
+function buildSyncOperation(changes,workspace,uid){const ops=changes.map(c=>({...c,...syncPath(c,workspace)}));return {id:crypto.randomUUID(),firebaseProject:firebaseConfig.projectId,uid,companyId:String(company||''),projectId:String(projectId||''),createdAt:Date.now(),status:'pending',retries:0,changes:ops}}
+async function transactSyncOperation(op){if(syncIdentity()!==op.uid)throw Object.assign(new Error('Original authenticated account required'),{code:'sync/account'});const paths=new Map();for(const c of op.changes)for(const path of [c.path,c.parent,c.mirror].filter(Boolean))paths.set(path.join('/'),doc(firestore,...path));if(paths.size>400)throw Object.assign(new Error('Operation exceeds safe atomic document limit'),{code:'sync/too-large'});await runTransaction(firestore,async tx=>{if(syncIdentity()!==op.uid)throw Object.assign(new Error('Account changed'),{code:'sync/account'});const values=new Map(),dirty=new Set();await Promise.all([...paths].map(async ([key,ref])=>{const snap=await tx.get(ref);values.set(key,snap.exists()?snap.data():null)}));const set=(key,v)=>{values.set(key,v);dirty.add(key)};
+for(const c of op.changes){const key=c.path.join('/'),raw=values.get(key);if(c.kind==='shared'){const value=raw?.value??(c.id!==null?[]:null),next=syncCore.applyChange(value,c);set(key,{...(raw||{}),value:next});if(c.mirror){const mk=c.mirror.join('/'),row=next.find(x=>String(x.id)===c.id);if(row){const existing=values.get(mk)||{},payload={...existing,...row};if(c.key==='users'&&row.authUid)delete payload.password;set(mk,payload)}else set(mk,null)}continue}
+if(c.kind==='project'){const current=raw?{...projectMetadata(raw),id:raw.id||c.id}:null;const next=syncCore.reconcile(syncRecordValue(current,c),syncRecordValue(c.before,c),syncRecordValue(c.after,c),key);if(next===null){if(raw)throw Object.assign(new Error('Hard project deletion is not supported'),{code:'sync/conflict'});continue}set(key,{...(raw||{}),...next,recordStorage:raw?.recordStorage||'subcollections-v1'});continue}
+const parent=c.parent.join('/'),parentData=values.get(parent);if(!parentData||parentData.deleted&&c.after?.deleted!==true)throw Object.assign(new Error('Project unavailable or deleted'),{code:'sync/conflict'});const legacy=Array.isArray(parentData[c.key])?parentData[c.key]:null,oldLegacy=legacy?.find(r=>String(r.id)===c.id)||null;const current=syncRecordValue(raw||oldLegacy,c),before=syncRecordValue(c.before,c),after=syncRecordValue(c.after,c);if(!raw&&!oldLegacy&&before)throw Object.assign(new Error('Legacy-only record must be reviewed before update'),{code:'sync/conflict'});const next=syncCore.reconcile(current,before,after,key);if(next===null){if(raw||oldLegacy)throw Object.assign(new Error('Use existing approved soft-delete workflow'),{code:'sync/conflict'});continue}if(raw&&oldLegacy&&!syncCore.eq(syncRecordValue(raw,c),syncRecordValue(oldLegacy,c))&&!syncCore.eq(syncRecordValue(oldLegacy,c),before)&&!syncCore.eq(syncRecordValue(oldLegacy,c),after))throw Object.assign(new Error('Legacy and normalized records diverge'),{code:'sync/conflict'});set(key,{...next,id:c.id,project:next.project||c.projectId,projectId:c.projectId,recordType:c.key});if(legacy){const rows=legacy.filter(r=>String(r.id)!==c.id);rows.push({...next,id:c.id});set(parent,{...parentData,[c.key]:rows})}
 }
-let firestoreListenersStarted=false;
-function startFirestoreListeners(){
-  if(firestoreListenersStarted)return;
-  firestoreListenersStarted=true;
-  let initialWorkspaceLoading=true,projectListenerInitialized=false;
-  const projectPurchaseIds=new Map();
-  let remoteRenderTimer=0;
-  let remoteRenderPendingWhileModal=false;
-  const remoteRenderBlocked=()=>saveInFlight||Boolean(pendingWorkspace)||firestoreWriteQueue.length>0;
-  const scheduleRemoteRender=()=>{
-    if(!loggedIn)return;
-    if(document.querySelector('.modal.show')){remoteRenderPendingWhileModal=true;window.kindrichRemoteRenderPendingWhileModal=true;return}
-    remoteRenderPendingWhileModal=false;window.kindrichRemoteRenderPendingWhileModal=false;
-    clearTimeout(remoteRenderTimer);
-    // Local edits are already rendered optimistically. Do not let Firestore's
-    // pending-write/cache snapshots replace the page while a queued save is
-    // draining; that creates visible flicker and can interrupt user input.
-    if(remoteRenderBlocked()){
-      remoteRenderTimer=setTimeout(()=>{remoteRenderTimer=0;if(!remoteRenderBlocked())scheduleRemoteRender()},350);
-      return;
-    }
-    remoteRenderTimer=setTimeout(()=>{
-      remoteRenderTimer=0;
-      if(loggedIn&&!document.querySelector('.modal.show')&&!remoteRenderBlocked()&&typeof render==='function')render();
-    },180);
-  };
-  window.kindrichScheduleRemoteRender=()=>scheduleRemoteRender();
-  const refreshActiveProjectTable=()=>{
-    if(!loggedIn||page!=='detail'||!projectId)return;
-    // Rebuild the active project view from the merged local/Firebase state for
-    // every tab. Purchases used to have a special refresh path while the other
-    // tabs depended on the general render scheduler, which could be deferred
-    // while a queued write was draining.
-    if(typeof detail==='function')detail();
-    requestAnimationFrame(()=>{
-      if(page!=='detail'||!projectId)return;
-      bindActions();
-      if(tab==='purchases')window.bindPurchaseBulk?.(linked('purchases',projectId));
-      window.refreshRealtimeSummary?.();
-    });
-  };
-  window.refreshActiveProjectTab=refreshActiveProjectTable;
-  const showRemotePurchaseNotice=records=>{
-    const own=window.kindrichOwnPurchaseWrites||{},now=Date.now(),remote=records.filter(record=>now-Number(own[String(record.id)]||0)>10000);
-    if(!remote.length)return;
-    let node=document.getElementById('kindrichRemoteDataNotice');
-    if(!node){node=document.createElement('div');node.id='kindrichRemoteDataNotice';node.setAttribute('role','status');node.setAttribute('aria-live','polite');node.style.cssText='position:fixed;right:22px;top:76px;z-index:1290;max-width:360px;padding:10px 14px;border:1px solid #2b6cb0;border-radius:9px;background:#102849;color:#eef7ff;box-shadow:0 10px 28px rgba(0,0,0,.28);font-size:13px;font-weight:700';(document.getElementById('krFeedback')||document.body||document.documentElement).appendChild(node)}
-    node.textContent=remote.length===1?'New Purchase added by another user.':remote.length+' new Purchases added by another user.';
-    clearTimeout(window.kindrichRemoteDataNoticeTimer);window.kindrichRemoteDataNoticeTimer=setTimeout(()=>node.remove(),4500);
-  };
-  projectDocumentsListenerStarted=true;
-  trackedSnapshot('projects:all',collection(firestore,'projects'),async snapshot=>{
-    const previous=new Map(projectPurchaseIds),additions=[];
-    snapshot.docs.forEach(item=>{
-      const nextRows=Array.isArray(item.data()?.purchases)?item.data().purchases:[],nextIds=new Set(nextRows.map(row=>String(row?.id)).filter(Boolean));
-      if(projectListenerInitialized){const oldIds=previous.get(item.id)||new Set();nextRows.forEach(row=>{if(row?.id&&!oldIds.has(String(row.id)))additions.push(row)})}
-      projectPurchaseIds.set(item.id,nextIds);
-    });
-    projectDocumentRows=snapshot.docs.map(item=>({id:item.id,data:item.data()}));
-    projectDocumentRows.forEach(({id,data})=>lastProjectDocumentFingerprints.set(String(id),documentFingerprint(data||{})));
-    projectDocumentsLoaded=true;
-    projectDocumentsReadyResolve();
-    if(latestWorkspaceSnapshot&&!initialWorkspaceEvent){try{await applyWorkspaceSnapshot(latestWorkspaceSnapshot,false);refreshActiveProjectTable();if(page!=='detail')scheduleRemoteRender()}catch(error){console.warn('Project data merge failed',error)}}
-    else if(!initialWorkspaceEvent)scheduleRemoteRender();
-    if(projectListenerInitialized&&!snapshot.metadata?.hasPendingWrites&&!snapshot.metadata?.fromCache)showRemotePurchaseNotice(additions);
-    projectListenerInitialized=true;
-  },error=>{projectDocumentsListenerStarted=false;projectDocumentsReadyResolve();console.warn('Project documents listener failed',error)});
-  trackedSnapshot('projects:records',collectionGroup(firestore,'records'),async snapshot=>{
-    projectRecordRows=snapshot.docs.map(item=>({projectId:item.ref.parent.parent?.id||item.data()?.project||'',type:item.data()?.recordType||'',data:{...item.data(),id:item.data()?.id||item.id}})).filter(item=>item.projectId&&item.type);
-    if(latestWorkspaceSnapshot&&!initialWorkspaceEvent){try{await applyWorkspaceSnapshot(latestWorkspaceSnapshot,false);refreshActiveProjectTable();if(page!=='detail')scheduleRemoteRender()}catch(error){console.warn('Project record merge failed',error)}}
-    else if(!initialWorkspaceEvent)scheduleRemoteRender();
-  },error=>{console.warn('Project record listener failed',error)});
-  window.kindrichLoadingStart?.('Loading workspace...');
-  trackedSnapshot('sharedData:all',sharedDataRef,snapshot=>{const snap=sharedDataSnapshot(snapshot);applyWorkspaceSnapshot(snap).then(()=>{if(!initialWorkspaceLoading){scheduleRemoteRender();if(!document.querySelector('.modal.show'))window.refreshActiveProjectTab?.()}}).catch(error=>{console.warn('Shared data sync failed',error);window.firebaseWorkspaceReady=true;if(!loggedIn)render()}).finally(()=>{if(initialWorkspaceLoading){initialWorkspaceLoading=false;window.kindrichLoadingEnd?.()}})},err=>{console.warn('Shared data listener failed',err);window.firebaseWorkspaceReady=true;if(!loggedIn)render();if(initialWorkspaceLoading){initialWorkspaceLoading=false;window.kindrichLoadingEnd?.()}});
-  window.plannerEvents=[];
-  window.savePlannerEvent=event=>{
-    const id=event?.id||uid(),payload={...event,id,updatedAt:serverTimestamp()};
-    return trackedWrite('plannerEvents/'+id,()=>setDoc(doc(firestore,'plannerEvents',id),payload,{merge:true}));
-  };
-  window.deletePlannerEvent=id=>trackedWrite('plannerEvents/'+id+':delete',()=>deleteDoc(doc(firestore,'plannerEvents',id)));
-  trackedSnapshot('planner:events',plannerEventsRef,snapshot=>{
-    window.plannerEvents=snapshot.docs.map(item=>({id:item.id,...item.data()})).filter(item=>!item.deleted);
-    if(typeof page!=='undefined'&&page==='planner'&&typeof render==='function')render();
-  },error=>{window.plannerEvents=[];if(diagnosticsEnabled)console.warn('[Firestore] planner events listener failed',error);if(typeof page!=='undefined'&&page==='planner'&&typeof render==='function')render()});
-}
+if(syncIdentity()!==op.uid)throw Object.assign(new Error('Account changed'),{code:'sync/account'});for(const key of dirty){const value=values.get(key);if(value===null)tx.delete(paths.get(key));else tx.set(paths.get(key),{...value,updatedAt:serverTimestamp()})}})}
+const transientSyncError=e=>['unavailable','aborted','deadline-exceeded','resource-exhausted','network-request-failed'].some(code=>String(e?.code||'').includes(code));
+async function drainSyncOps(){if(syncRunning||!syncIdentity()||!syncServerReady||!navigator.onLine)return;if(!navigator.locks){syncError='Browser Web Locks unavailable; queue retained';syncStatus();return}syncRunning=true;syncStatus();try{await navigator.locks.request('kindrich-sync:'+firebaseConfig.projectId+':'+syncIdentity(),{ifAvailable:true},async lock=>{if(!lock)return;await reloadSyncOps();for(const op of [...syncOps]){if(syncIdentity()!==op.uid||!navigator.onLine||['conflict','failed'].includes(op.status))break;try{await transactSyncOperation(op);await syncRemove(op.id);syncLastAck=new Date().toLocaleString();syncWaiters.get(op.id)?.resolve();syncWaiters.delete(op.id);syncChannel?.postMessage({type:'ack',id:op.id,uid:op.uid,project:op.firebaseProject});await reloadSyncOps()}catch(error){op.retries++;op.error=String(error.code||'sync/error');op.status=error.code==='sync/conflict'?'conflict':transientSyncError(error)&&op.retries<6?'pending':'failed';await syncPut(op);await reloadSyncOps();if(op.status==='pending'){setTimeout(()=>drainSyncOps().catch(console.error),Math.min(30000,750*2**op.retries)+Math.random()*500)}else{syncWaiters.get(op.id)?.reject(error);syncWaiters.delete(op.id)}break}}})}catch(error){syncError='Local queue unavailable';console.error(error)}finally{syncRunning=false;syncStatus()}}
+window.commitKindrichChanges=workspace=>{let resolve,reject;const promise=new Promise((a,b)=>{resolve=a;reject=b});promise.catch(()=>{});const uid=syncIdentity();if(!uid||!syncBaseline||!syncServerReady||!syncLocalReady){reject(new Error('Confirmed workspace and matching authenticated account required'));return promise}const snapshot=cleanWorkspace(workspace),changes=syncCore.changes(syncBaseline,snapshot);if(!changes.length){reject(new Error('No new changes to confirm'));return promise}let op;try{op=buildSyncOperation(changes,snapshot,uid)}catch(e){reject(e);return promise}syncBaseline=syncCore.clone(snapshot);syncOps.push(op);syncCapture=syncCapture.then(async()=>{try{await syncPut(op);syncWaiters.set(op.id,{resolve,reject});await reloadSyncOps();syncChannel?.postMessage({type:'pending'});drainSyncOps().catch(console.error)}catch(error){syncError='Local persistence failed — keep this page open';syncStatus();syncBaseline=null;syncLocalReady=false;reject(error)}});return promise};
+window.retryPendingWorkspaceSave=async()=>{const uid=syncIdentity();if(!uid)throw new Error('Original account required');await reloadSyncOps();for(const op of syncOps)if(op.status==='failed'&&['unavailable','deadline-exceeded','resource-exhausted','permission-denied','unauthenticated'].some(code=>op.error?.includes(code))){op.status='pending';op.retries=0;await syncPut(op)}await drainSyncOps()};
+window.getFirebaseSyncState=()=>({saveInFlight:syncRunning,hasPendingWorkspace:syncOps.length>0,applyingRemote});
+window.addEventListener('online',()=>drainSyncOps().catch(console.error));window.addEventListener('offline',syncStatus);
+if(syncChannel)syncChannel.onmessage=async({data})=>{if(data.type==='ack'&&data.uid===syncIdentity()&&data.project===firebaseConfig.projectId){syncWaiters.get(data.id)?.resolve();syncWaiters.delete(data.id)}await reloadSyncOps().catch(console.error);drainSyncOps().catch(console.error)};
+function clearSyncListeners(){syncEpoch++;window.firebaseWorkspaceReady=false;for(const stop of syncListeners)stop();for(const stop of syncProjectListeners.values())stop();syncListeners=[];syncProjectListeners.clear();syncRecordReady.clear();syncShared=null;syncProjectsReady=false;syncServerReady=false;syncBaseline=null;syncConfirmed=null;syncLocalReady=false;syncOps=[];projectDocumentRows=[];projectRecordRows=[];syncStatus()}
+function applyWorkspaceSnapshot(){if(syncError.startsWith('Local persistence failed'))return;if(!syncShared||!syncProjectsReady||projectDocumentRows.some(r=>!syncRecordReady.has(r.id)))return;if(document.querySelector('.modal.show')){syncDeferred=true;return}syncDeferred=false;const epoch=syncEpoch;const merged=cleanWorkspace(mergeProjectDocuments(syncCore.clone(syncShared)));syncConfirmed=merged;syncServerReady=true;window.realtimeStatus='live';window.firebaseWorkspaceReady=true;applyingRemote=true;try{window.kindrichApplyingRemoteSnapshot=true;window.applyFirebaseWorkspace?.(syncCore.overlay(merged,syncOps));syncBaseline=cleanWorkspace(db)}finally{window.kindrichApplyingRemoteSnapshot=false;applyingRemote=false}scheduleRealtimeSummary(db);if(projectId&&!(db.projects||[]).some(p=>p.id===projectId&&!p.deleted)){projectId=null;page='projects'}render();syncStatus();reloadSyncOps().then(()=>{if(epoch!==syncEpoch)return;syncLocalReady=true;if(syncOps.length){const combined=syncCore.overlay(syncConfirmed,syncOps);if(!syncCore.eq(combined,syncConfirmed)&&!document.querySelector('.modal.show')){applyingRemote=true;try{window.kindrichApplyingRemoteSnapshot=true;window.applyFirebaseWorkspace?.(combined);syncBaseline=cleanWorkspace(db)}finally{window.kindrichApplyingRemoteSnapshot=false;applyingRemote=false}render()}drainSyncOps().catch(console.error)}}).catch(error=>{syncError='Local queue unavailable';syncStatus();console.error(error)})}
+const syncModal=document.getElementById('modal');if(syncModal)new MutationObserver(()=>{if(syncDeferred&&!syncModal.classList.contains('show'))applyWorkspaceSnapshot()}).observe(syncModal,{attributes:true,attributeFilter:['class']});
+function startFirestoreListeners(){const uid=firebaseAuth.currentUser?.uid;if(!uid||syncOwner===uid)return;clearSyncListeners();syncOwner=uid;const epoch=syncEpoch;const listen=(ref,callback)=>onSnapshot(ref,{includeMetadataChanges:true},snapshot=>{if(epoch!==syncEpoch||snapshot.metadata.fromCache||snapshot.metadata.hasPendingWrites)return;callback(snapshot)},error=>{if(epoch!==syncEpoch)return;syncServerReady=false;window.realtimeStatus='error';syncError=String(error.code||'Listener failed');syncStatus();console.error(error)});syncError='';syncListeners.push(listen(sharedDataRef,snapshot=>{syncShared=sharedDataSnapshot(snapshot).data();applyWorkspaceSnapshot()}));syncListeners.push(listen(collection(firestore,'projects'),snapshot=>{projectDocumentRows=snapshot.docs.map(item=>({id:item.id,data:item.data()}));syncProjectsReady=true;const ids=new Set(projectDocumentRows.map(r=>r.id));for(const [id,stop] of syncProjectListeners)if(!ids.has(id)){stop();syncProjectListeners.delete(id);syncRecordReady.delete(id);projectRecordRows=projectRecordRows.filter(r=>r.projectId!==id)}for(const id of ids)if(!syncProjectListeners.has(id))syncProjectListeners.set(id,listen(collection(firestore,'projects',id,'records'),records=>{projectRecordRows=projectRecordRows.filter(r=>r.projectId!==id).concat(records.docs.map(item=>({projectId:id,type:item.data().recordType,data:{...item.data(),id:item.data().id||item.id}})).filter(r=>r.type));syncRecordReady.add(id);applyWorkspaceSnapshot()}));applyWorkspaceSnapshot()}));syncListeners.push(listen(plannerEventsRef,snapshot=>{window.plannerEvents=snapshot.docs.map(item=>({id:item.id,...item.data()})).filter(item=>!item.deleted);if(page==='planner'&&!document.querySelector('.modal.show'))render()}));}
+window.plannerEvents=[];
+window.savePlannerEvent=event=>{if(!syncIdentity())return Promise.reject(new Error('Authenticated account required'));const id=event?.id||uid(),payload={...event,id,updatedAt:serverTimestamp()};return trackedWrite('plannerEvents/'+id,()=>setDoc(doc(firestore,'plannerEvents',id),payload,{merge:true}))};
+window.deletePlannerEvent=id=>{if(!syncIdentity())return Promise.reject(new Error('Authenticated account required'));return trackedWrite('plannerEvents/'+id+':delete',()=>deleteDoc(doc(firestore,'plannerEvents',id)))};
+window.getKindrichLocalCacheStatus=async()=>{await reloadSyncOps();const pendingCount=syncOps.length,counts={};for(const [key,value] of Object.entries(syncConfirmed||{}))if(Array.isArray(value))counts[key]=value.length;return {status:syncError?'error':!navigator.onLine?'offline':syncRunning?'syncing':pendingCount?'pending':syncServerReady?'synced':'connecting',message:syncError||'Confirmed server view; legacy snapshots are recovery-only.',localCache:syncLocalReady,cacheUpdatedAt:syncLastAck||'No acknowledgement this session',pending:pendingCount>0,pendingCount,counts,online:navigator.onLine,realtime:window.realtimeStatus||'connecting'}};
+window.kindrichScheduleRemoteRender=()=>{if(syncDeferred)applyWorkspaceSnapshot()};
+window.refreshActiveProjectTab=()=>{if(page==='detail'&&!document.querySelector('.modal.show'))detail()};
+
 if(window.firebaseAuthUser)startFirestoreListeners();
-isSupported().then(supported => { if (supported) getAnalytics(firebaseApp); });
+if(!localSyncDevelopment)isSupported().then(supported => { if (supported) getAnalytics(firebaseApp); });
 const knownGeneratedExpenseIds=new Set((db.generatedExpenses||[]).map(x=>x.id));
 const baseCompanyScopedApply=applyFirebaseWorkspace;
 applyFirebaseWorkspace=function(value){baseCompanyScopedApply(value);knownGeneratedExpenseIds.clear();(db.generatedExpenses||[]).forEach(x=>knownGeneratedExpenseIds.add(x.id))};
 const baseCompanyScopedSave=save;
-save=function(){(db.generatedExpenses||[]).forEach(x=>{if(!x.company)x.company=knownGeneratedExpenseIds.has(x.id)?'finebuild':company;knownGeneratedExpenseIds.add(x.id)});baseCompanyScopedSave()};
+save=function(){(db.generatedExpenses||[]).forEach(x=>{if(!x.company)x.company=knownGeneratedExpenseIds.has(x.id)?'finebuild':company;knownGeneratedExpenseIds.add(x.id)});return baseCompanyScopedSave()};
 </script>
 <script>
 document.head.insertAdjacentHTML('beforeend','<style>.dashboard-summary .card,.dashboard-summary [data-general-expenses-card]{background:#fff;border-color:#c8d7e6;box-shadow:0 7px 20px rgba(24,40,63,.12)}.dashboard-summary .card label,.dashboard-summary [data-general-expenses-card] label{color:var(--muted)}.dashboard-summary .card strong,.dashboard-summary .card strong.positive,.dashboard-summary .card strong.negative,.dashboard-summary [data-general-expenses-card] strong{background:#fff;border-color:#d5e1ed;box-shadow:0 5px 14px rgba(24,40,63,.12);color:inherit}</style>');
@@ -2152,7 +1878,7 @@ body.dark-mode .kindrich-chart-card p,body.dark-mode .kindrich-chart-empty,body.
   const kindrichSyncSetStatus=(state,label)=>{const status=document.getElementById('kindrichSyncStatus');if(!status)return;status.className='kindrich-sync-status '+state;status.textContent=label;status.title='Firebase sync: '+label;status.setAttribute('aria-label','Firebase sync: '+label)};
   const kindrichInitSyncStatus=()=>{if(!document.getElementById('kindrichSyncStatus')){const companySelect=document.getElementById('company');companySelect?.insertAdjacentHTML('beforebegin','<span id="kindrichSyncStatus" class="kindrich-sync-status connecting" role="status" aria-live="polite">Connecting...</span>');document.head.insertAdjacentHTML('beforeend','<style>.kindrich-sync-status{display:inline-flex;align-items:center;gap:5px;min-height:28px;padding:4px 8px;border:1px solid #dfe3e8;border-radius:14px;background:#fff;color:#72777d;font-size:10px;font-weight:800;white-space:nowrap}.kindrich-sync-status::before{content:"";width:7px;height:7px;border-radius:50%;background:#a1a6ac}.kindrich-sync-status.synced{color:#138060;border-color:#bce3d1;background:#effaf4}.kindrich-sync-status.synced::before{background:#00a98f}.kindrich-sync-status.saving{color:#8b6500;border-color:#ead79b;background:#fff9e7}.kindrich-sync-status.saving::before{background:#e6a700}.kindrich-sync-status.offline,.kindrich-sync-status.error{color:#bd4553;border-color:#efc9cf;background:#fff3f3}.kindrich-sync-status.offline::before,.kindrich-sync-status.error::before{background:#ef3826}.kindrich-sync-status.connecting::before{background:#4880ff}@media(max-width:760px){.kindrich-sync-status{font-size:0;width:28px;height:28px;padding:0;justify-content:center}.kindrich-sync-status::before{width:8px;height:8px}}</style>')}kindrichSyncSetStatus(navigator.onLine?'connecting':'offline',navigator.onLine?'Connecting...':'Offline')};
   window.setFirebaseSyncStatus=kindrichSyncSetStatus;kindrichInitSyncStatus();
-  const kindrichWrapSyncHooks=()=>{const save=window.saveWorkspaceToFirebase;if(save&&!save.__kindrichSyncWrapped){const wrapped=workspace=>{kindrichSyncSetStatus('saving','Saving...');return save(workspace)};wrapped.__kindrichSyncWrapped=true;window.saveWorkspaceToFirebase=wrapped}const apply=window.applyFirebaseWorkspace;if(apply&&!apply.__kindrichSyncWrapped){const wrapped=value=>{const result=apply(value);kindrichSyncSetStatus('synced','Synced');return result};wrapped.__kindrichSyncWrapped=true;window.applyFirebaseWorkspace=wrapped}};
+  const kindrichWrapSyncHooks=()=>{const save=window.saveWorkspaceToFirebase;if(save&&!save.__kindrichSyncWrapped){const wrapped=workspace=>{return save(workspace)};wrapped.__kindrichSyncWrapped=true;window.saveWorkspaceToFirebase=wrapped}const apply=window.applyFirebaseWorkspace;if(apply&&!apply.__kindrichSyncWrapped){const wrapped=value=>{const result=apply(value);return result};wrapped.__kindrichSyncWrapped=true;window.applyFirebaseWorkspace=wrapped}};
   kindrichWrapSyncHooks();window.addEventListener('load',kindrichWrapSyncHooks,{once:true});window.addEventListener('online',()=>kindrichSyncSetStatus('connecting','Reconnecting...'));window.addEventListener('offline',()=>kindrichSyncSetStatus('offline','Offline'));
   document.addEventListener('click',event=>{const indicator=event.target.closest?.('#kindrichSaveIndicator');if(indicator?.classList.contains('error'))window.retryPendingWorkspaceSave?.().catch(()=>{})});
   window.isKindrichAdmin=()=>{try{const role=String(currentRole()?.name||'').toLowerCase().replace(/[\s_-]/g,'');return role==='admin'||role==='superadmin'}catch{return false}};
@@ -2818,8 +2544,8 @@ body.dark-mode .actual-profit-card strong.negative{color:#ff9aaa!important}
     const records=rows.map(row=>{const item=items.find(x=>x.id===row.querySelector('[name="purchaseItemId"]')?.value),qty=num(row.querySelector('[name="purchaseQty"]')?.value),unitCost=num(row.querySelector('[name="purchaseCost"]')?.value);return {item,qty,unitCost,remarks:String(row.querySelector('[name="purchaseLineRemarks"]')?.value||'').trim()}});
     if(!records.length||records.some(record=>!record.item||record.qty<=0||record.unitCost<0)){notifySuccess('Add a valid item, quantity, and cost for every purchase line.');return}
     let next=Number(nextPurchaseNo(projectId)),newPurchases=records.map(({item,qty,unitCost,remarks},index)=>({id:uid(),project:projectId,itemId:item.id,item:item.description,description:item.description,unit:item.unit||'',purchaseNo:String(next+index).padStart(5,'0'),date,qty,unitCost,amount:qty*unitCost,remarks}));
-    db.purchases.push(...newPurchases);newPurchases.forEach(record=>window.kindrichPurchaseQueue?.queueRecord(record,'create'));
-    writeLog('Add','Purchase',`${records.length} purchase record${records.length===1?'':'s'}`);$('modal').classList.remove('show');save();await window.flushWorkspaceToFirebase();await window.kindrichPurchaseQueue?.flush();if(typeof window.refreshPurchaseTable==='function')await window.refreshPurchaseTable();
+    db.purchases.push(...newPurchases);
+    writeLog('Add','Purchase',`${records.length} purchase record${records.length===1?'':'s'}`);$('modal').classList.remove('show');try{await save();if(typeof window.refreshPurchaseTable==='function')await window.refreshPurchaseTable()}catch(error){console.warn('Purchase batch not confirmed',error)}
   },true);
   const purchaseBatchStyle=document.createElement('style');purchaseBatchStyle.textContent='.purchase-batch-lines{display:grid;gap:8px;margin:8px 0 12px}.purchase-batch-line{display:grid;grid-template-columns:minmax(190px,2fr) .75fr 1fr 1fr minmax(150px,1.4fr) 28px;gap:7px;align-items:end;padding:8px;border:1px solid var(--line);border-radius:6px;background:var(--panel)}.purchase-batch-line .mini{min-width:0}.purchase-batch-line label{display:block;font-size:11px;color:var(--muted);margin-bottom:3px}.purchase-batch-line .field{width:100%;min-width:0}.purchase-batch-line .remove-purchase-line{width:26px;height:26px;padding:2px}@media(max-width:760px){.purchase-batch-line{grid-template-columns:1fr 1fr}.purchase-batch-line .mini:first-child,.purchase-batch-line .mini:nth-child(5){grid-column:1/-1}.purchase-batch-line .remove-purchase-line{grid-column:2;justify-self:end}}';document.head.appendChild(purchaseBatchStyle);
 })();
@@ -4785,7 +4511,7 @@ body.dark-mode table tbody tr.pending-delete-row:hover > td{background:#5c303a!i
   function saveCurrentRfq(){
     const rows=currentRfqRows();if(!rows.length){alert('No canvassed items found for this RFQ.');return}
     const record={id:uid(),rfqNo:'RFQ-'+String(Date.now()).slice(-8),project:projectId,date:todayLocal(),createdAt:new Date().toISOString(),rows};
-    db.savedRfqs.push(record);writeLog('Add','Saved RFQ',record.rfqNo);save();notifySuccess('RFQ '+record.rfqNo+' was saved. The Generate RFQ dialog remains open.');
+    db.savedRfqs.push(record);writeLog('Add','Saved RFQ',record.rfqNo);save();
   }
   function enhanceRfqDialog(){
     const modal=document.getElementById('rfqModal');if(!modal||modal.dataset.saveBound)return;modal.dataset.saveBound='1';
@@ -5172,7 +4898,7 @@ body.dark-mode table tbody tr.pending-delete-row:hover > td{background:#5c303a!i
   function openWarrantyDialog(){
     const modal=document.createElement('div');modal.className='modal show';modal.id='warrantyModal';
     modal.innerHTML='<div class="dialog warranty-dialog"><div style="display:flex;align-items:center;justify-content:space-between;gap:12px"><h3 style="margin:0">Generate Warranty PDF</h3><button type="button" class="btn secondary" id="closeWarrantyDialog" title="Close dialog" aria-label="Close dialog"><i class="bi bi-x-lg" aria-hidden="true"></i></button></div><p class="sub">Warranty No. is generated automatically and the warranty will be saved when the PDF is generated.</p><form><div class="form-grid"><div class="mini"><label>Warranty Date</label><input class="field" name="warrantyDate" type="date" value="'+esc(todayLocal())+'" required></div><div class="mini"><label>Warranty No.</label><input class="field" name="warrantyNo" value="'+esc(warrantyNo())+'" readonly></div><div class="mini"><label>No. of Days for Replacement</label><input class="field" name="replacementDays" type="number" min="0" step="1" placeholder="Example: 30" required></div><div class="mini"><label>No. of Days for Maintenance</label><input class="field" name="maintenanceDays" type="number" min="0" step="1" placeholder="Example: 90" required></div><div class="mini" style="grid-column:1/-1"><label>Entity</label><input class="field" name="warrantyEntity" placeholder="Entity / recipient" required></div></div><div class="foot"><button type="button" class="btn secondary" id="cancelWarrantyDialog">Cancel</button><button type="submit" class="btn" title="Generate Warranty PDF"><i class="bi bi-file-earmark-pdf" aria-hidden="true"></i> Generate PDF</button></div></form></div>';
-    document.body.appendChild(modal);modal.querySelector('#closeWarrantyDialog').onclick=closeWarrantyDialog;modal.querySelector('#cancelWarrantyDialog').onclick=closeWarrantyDialog;modal.onclick=event=>{if(event.target===modal)closeWarrantyDialog()};modal.querySelector('form').onsubmit=event=>{event.preventDefault();const fd=new FormData(event.target),rows=warrantyRows();if(!rows.length){alert('No canvassed items found for this project.');return}const record={id:uid(),project:projectId,warrantyNo:String(fd.get('warrantyNo')||''),date:String(fd.get('warrantyDate')||''),replacementDays:num(fd.get('replacementDays')),maintenanceDays:num(fd.get('maintenanceDays')),entity:String(fd.get('warrantyEntity')||'').trim(),rows,createdAt:new Date().toISOString()};if(!record.entity||!record.date){alert('Please complete all warranty fields.');return}db.warranties.push(record);writeLog('Add','Warranty',record.warrantyNo);save();closeWarrantyDialog();notifySuccess('Warranty '+record.warrantyNo+' was saved.');printWarrantyRecord(record)};
+    document.body.appendChild(modal);modal.querySelector('#closeWarrantyDialog').onclick=closeWarrantyDialog;modal.querySelector('#cancelWarrantyDialog').onclick=closeWarrantyDialog;modal.onclick=event=>{if(event.target===modal)closeWarrantyDialog()};modal.querySelector('form').onsubmit=event=>{event.preventDefault();const fd=new FormData(event.target),rows=warrantyRows();if(!rows.length){alert('No canvassed items found for this project.');return}const record={id:uid(),project:projectId,warrantyNo:String(fd.get('warrantyNo')||''),date:String(fd.get('warrantyDate')||''),replacementDays:num(fd.get('replacementDays')),maintenanceDays:num(fd.get('maintenanceDays')),entity:String(fd.get('warrantyEntity')||'').trim(),rows,createdAt:new Date().toISOString()};if(!record.entity||!record.date){alert('Please complete all warranty fields.');return}db.warranties.push(record);writeLog('Add','Warranty',record.warrantyNo);save();closeWarrantyDialog();printWarrantyRecord(record)};
   }
   document.addEventListener('click',event=>{const button=event.target.closest('#generateWarrantyButton');if(!button)return;event.preventDefault();event.stopImmediatePropagation();openWarrantyDialog()},true);
   const baseDetailWithSavedWarranties=detail;
@@ -5196,7 +4922,7 @@ body.dark-mode table tbody tr.pending-delete-row:hover > td{background:#5c303a!i
     const rows=purchaseWarrantyRows();if(!rows.length){alert('Select at least one purchased item to generate a warranty.');return}
     const modal=document.createElement('div');modal.className='modal show';modal.id='warrantyModal';
     modal.innerHTML='<div class="dialog warranty-dialog"><div style="display:flex;align-items:center;justify-content:space-between;gap:12px"><h3 style="margin:0">Generate Warranty PDF</h3><button type="button" class="btn secondary" id="closePurchaseWarrantyDialog" title="Close dialog" aria-label="Close dialog"><i class="bi bi-x-lg" aria-hidden="true"></i></button></div><p class="sub">Warranty No. is generated automatically. Selected purchased items will be saved with this warranty.</p><form><div class="form-grid"><div class="mini"><label>Warranty Date</label><input class="field" name="warrantyDate" type="date" value="'+esc(todayLocal())+'" required></div><div class="mini"><label>Warranty No.</label><input class="field" name="warrantyNo" value="'+esc(purchaseWarrantyNo())+'" readonly></div><div class="mini"><label>No. of Days for Replacement</label><input class="field" name="replacementDays" type="number" min="0" step="1" placeholder="Example: 30" required></div><div class="mini"><label>No. of Days for Maintenance</label><input class="field" name="maintenanceDays" type="number" min="0" step="1" placeholder="Example: 90" required></div><div class="mini"><label>SN No. <span class="muted">(optional)</span></label><input class="field" name="serialNo" placeholder="Serial number"></div><div class="mini"><label>Entity</label><input class="field" name="warrantyEntity" placeholder="Entity / recipient" required></div><div class="mini" style="grid-column:1/-1"><label>Accessories Included <span class="muted">(optional, one per line)</span></label><textarea class="field" name="accessories" rows="3" placeholder="Example: Remote control&#10;Power cable&#10;User manual"></textarea></div></div><div class="sub" style="margin-top:12px">Selected items: '+String(rows.length)+'</div><div class="foot"><button type="button" class="btn secondary" id="cancelPurchaseWarrantyDialog">Cancel</button><button type="submit" class="btn" title="Generate Warranty PDF"><i class="bi bi-file-earmark-pdf" aria-hidden="true"></i> Generate PDF</button></div></form></div>';
-    document.body.appendChild(modal);modal.querySelector('#closePurchaseWarrantyDialog').onclick=closePurchaseWarrantyDialog;modal.querySelector('#cancelPurchaseWarrantyDialog').onclick=closePurchaseWarrantyDialog;modal.onclick=event=>{if(event.target===modal)closePurchaseWarrantyDialog()};modal.querySelector('form').onsubmit=event=>{event.preventDefault();const fd=new FormData(event.target),accessories=String(fd.get('accessories')||'').split(/\r?\n|,/).map(item=>item.trim()).filter(Boolean),record={id:uid(),project:projectId,warrantyNo:String(fd.get('warrantyNo')||''),date:String(fd.get('warrantyDate')||''),replacementDays:num(fd.get('replacementDays')),maintenanceDays:num(fd.get('maintenanceDays')),serialNo:String(fd.get('serialNo')||'').trim(),accessories,entity:String(fd.get('warrantyEntity')||'').trim(),rows,createdAt:new Date().toISOString()};if(!record.entity||!record.date){alert('Please complete all warranty fields.');return}db.warranties=Array.isArray(db.warranties)?db.warranties:[];db.warranties.push(record);writeLog('Add','Warranty',record.warrantyNo);save();closePurchaseWarrantyDialog();notifySuccess('Warranty '+record.warrantyNo+' was saved.');printPurchaseWarranty(record)};
+    document.body.appendChild(modal);modal.querySelector('#closePurchaseWarrantyDialog').onclick=closePurchaseWarrantyDialog;modal.querySelector('#cancelPurchaseWarrantyDialog').onclick=closePurchaseWarrantyDialog;modal.onclick=event=>{if(event.target===modal)closePurchaseWarrantyDialog()};modal.querySelector('form').onsubmit=event=>{event.preventDefault();const fd=new FormData(event.target),accessories=String(fd.get('accessories')||'').split(/\r?\n|,/).map(item=>item.trim()).filter(Boolean),record={id:uid(),project:projectId,warrantyNo:String(fd.get('warrantyNo')||''),date:String(fd.get('warrantyDate')||''),replacementDays:num(fd.get('replacementDays')),maintenanceDays:num(fd.get('maintenanceDays')),serialNo:String(fd.get('serialNo')||'').trim(),accessories,entity:String(fd.get('warrantyEntity')||'').trim(),rows,createdAt:new Date().toISOString()};if(!record.entity||!record.date){alert('Please complete all warranty fields.');return}db.warranties=Array.isArray(db.warranties)?db.warranties:[];db.warranties.push(record);writeLog('Add','Warranty',record.warrantyNo);save();closePurchaseWarrantyDialog();printPurchaseWarranty(record)};
   }
   function showPurchaseWarranties(){
     const records=(db.warranties||[]).filter(record=>String(record.project)===String(projectId)).sort((a,b)=>String(b.createdAt||b.date||'').localeCompare(String(a.createdAt||a.date||''))),modal=document.createElement('div');modal.className='modal show';modal.id='savedWarrantyModal';
@@ -5409,7 +5135,7 @@ body.dark-mode table tbody tr.pending-delete-row:hover > td{background:#5c303a!i
     document.querySelectorAll('[data-planner-date]').forEach(button=>{const count=plannerEventsForDate(button.dataset.plannerDate).length;if(count){const badge=document.createElement('span');badge.className='planner-event-count';badge.textContent=count>99?'99+':String(count);button.querySelector('.planner-day-number')?.insertAdjacentElement('afterend',badge)}button.onclick=()=>{plannerSelectedDate=button.dataset.plannerDate;if(!plannerSelectedDate.startsWith(`${year}-${String(month+1).padStart(2,'0')}`))plannerMonthDate=new Date(`${plannerSelectedDate}T00:00:00`);plannerPage()}});
     document.querySelector('[data-planner-prev]')?.addEventListener('click',()=>{plannerMonthDate=new Date(year,month-1,1);plannerPage()});document.querySelector('[data-planner-next]')?.addEventListener('click',()=>{plannerMonthDate=new Date(year,month+1,1);plannerPage()});document.querySelector('[data-planner-today]')?.addEventListener('click',()=>{plannerMonthDate=new Date();plannerSelectedDate=todayLocal();plannerPage()});document.querySelectorAll('[data-planner-add]').forEach(button=>button.onclick=()=>{plannerEditingId='';plannerFormOpen=true;plannerPage()});document.querySelectorAll('[data-planner-close]').forEach(button=>button.onclick=()=>{plannerEditingId='';plannerFormOpen=false;plannerPage()});
     document.querySelectorAll('[data-planner-edit]').forEach(button=>button.onclick=()=>{plannerEditingId=button.dataset.plannerEdit;plannerFormOpen=true;plannerPage()});
-    document.querySelectorAll('[data-planner-delete]').forEach(button=>button.onclick=async()=>{if(!confirm('Delete this schedule?'))return;button.disabled=true;try{await window.deletePlannerEvent?.(button.dataset.plannerDelete);window.plannerEvents=(window.plannerEvents||[]).filter(item=>item.id!==button.dataset.plannerDelete);plannerPage();notifySuccess('Schedule deleted successfully')}catch(error){button.disabled=false;alert('Unable to delete schedule: '+(error?.message||'Unknown error'))}});
+    document.querySelectorAll('[data-planner-delete]').forEach(button=>button.onclick=async()=>{if(!confirm('Delete this schedule?'))return;button.disabled=true;try{if(!window.deletePlannerEvent)throw new Error("Firebase planner unavailable");await window.deletePlannerEvent(button.dataset.plannerDelete);window.plannerEvents=(window.plannerEvents||[]).filter(item=>item.id!==button.dataset.plannerDelete);plannerPage();notifySuccess('Schedule deleted successfully')}catch(error){button.disabled=false;alert('Unable to delete schedule: '+(error?.message||'Unknown error'))}});
     const form=$('plannerForm');if(form)form.onsubmit=async event=>{event.preventDefault();const formData=new FormData(form),existing=plannerEditingId?(window.plannerEvents||[]).find(item=>item.id===plannerEditingId):null,record={...(existing||{}),company,date:String(formData.get('date')||''),time:String(formData.get('time')||''),title:String(formData.get('title')||'').trim(),location:String(formData.get('location')||'').trim(),details:String(formData.get('details')||'').trim(),createdBy:existing?.createdBy||currentUser().username||'User',createdAt:existing?.createdAt||new Date().toISOString(),updatedAt:new Date().toISOString()};if(!record.title||!record.date)return;const button=form.querySelector('button[type="submit"]');button.disabled=true;try{record.id=existing?.id||uid();await window.savePlannerEvent(record);window.plannerEvents=existing?(window.plannerEvents||[]).map(item=>item.id===record.id?record:item):[...(window.plannerEvents||[]),record];plannerSelectedDate=record.date;plannerMonthDate=new Date(`${record.date}T00:00:00`);plannerEditingId='';plannerFormOpen=false;plannerPage();notifySuccess(existing?'Schedule updated successfully':'Schedule added successfully')}catch(error){button.disabled=false;const message=error?.code==='permission-denied'?'Planner access is not enabled in Firebase yet. Please deploy the authenticated Firestore rules.':('Unable to save schedule: '+(error?.message||'Unknown error'));alert(message)}};
   }
   const plannerBaseRender=render;render=function(){plannerBaseRender();const navButton=document.querySelector('[data-nav="planner"]');if(navButton&&!navButton.querySelector('.nav-icon'))navButton.insertAdjacentHTML('afterbegin','<i class="bi bi-calendar2-week nav-icon" aria-hidden="true"></i>');if(page==='planner')plannerPage()};
@@ -5475,7 +5201,7 @@ body.dark-mode table tbody tr.pending-delete-row:hover > td{background:#5c303a!i
       user.authUid=enrolledUid;
       delete user.password;
       writeLog('Update','User Authentication',user.username+' authenticated with Firebase');
-      if(window.saveWorkspaceToFirebase)window.saveWorkspaceToFirebase(db);
+      await window.commitKindrichChanges(db);
       notifySuccess(user.username+' authenticated successfully');
       configuration();
     }catch(error){console.error('User authentication enrollment failed',error);alert('Authentication failed: '+(error?.message||'Unknown error'))}
@@ -5573,28 +5299,7 @@ body.dark-mode table tbody tr.pending-delete-row:hover > td{background:#5c303a!i
 })();
 </script>
 </body>
-<script id="kindrich-purchase-outbox-bindings">
-(function(){
-  const queue=window.kindrichPurchaseQueue;
-  if(!queue)return;
-  let baseline=new Map(),ready=false,installed=false;
-  const fingerprint=value=>JSON.stringify(value||{});
-  const seed=workspace=>{baseline=new Map((workspace?.purchases||[]).filter(row=>row?.id).map(row=>[String(row.id),fingerprint(row)]));ready=true};
-  const changed=workspace=>{
-    const rows=Array.isArray(workspace?.purchases)?workspace.purchases:[];
-    if(!ready){seed(workspace);return}
-    rows.filter(row=>row?.id).forEach(row=>{const id=String(row.id),next=fingerprint(row),existed=baseline.has(id);if(baseline.get(id)!==next){baseline.set(id,next);queue.queueRecord(row,existed?'update':'create')}});
-  };
-  function install(){
-    if(installed||typeof window.saveWorkspaceToFirebase!=='function'||typeof window.applyFirebaseWorkspace!=='function'){if(!installed)setTimeout(install,100);return}
-    installed=true;
-    const save=window.saveWorkspaceToFirebase,apply=window.applyFirebaseWorkspace;
-    window.saveWorkspaceToFirebase=function(workspace){changed(workspace);const result=save(workspace);setTimeout(()=>queue.flush().catch(()=>{}),1800);return result};
-    window.applyFirebaseWorkspace=function(workspace){const result=apply(workspace);seed(workspace);return result};
-  }
-  install();
-})();
-</script>
+<!-- Legacy kindrich-purchase-outbox-bindings replay disabled; existing browser data retained for recovery. -->
 <script id="kindrich-project-compliance-summary-fallback">
 (function(){
   const dateText=value=>{let text=String(value||'').trim();if(/^\d{4}-\d{2}-\d{2}$/.test(text)){let [year,month,day]=text.split('-');return month+'/'+day+'/'+year}return text||'Date not set'};
