@@ -7,8 +7,23 @@
   const lower = value => text(value).toLowerCase();
   const moneyValue = value => typeof money === 'function' ? money(value) : '₱' + Number(value || 0).toLocaleString('en-PH', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
   const escValue = value => typeof esc === 'function' ? esc(value) : text(value).replace(/[&<>"']/g, char => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[char]));
+  const dateKey = value => {
+    if (!value) return '';
+    let date = null;
+    try {
+      if (typeof value?.toDate === 'function') date = value.toDate();
+      else if (typeof value?.seconds === 'number') date = new Date(value.seconds * 1000);
+      else if (value instanceof Date) date = value;
+      else if (/^\d{4}-\d{2}-\d{2}/.test(text(value))) return text(value).slice(0, 10);
+      else date = new Date(text(value));
+    } catch (_) { return ''; }
+    if (!date || Number.isNaN(date.getTime())) return '';
+    const parts = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Manila', year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(date);
+    const values = Object.fromEntries(parts.filter(part => part.type !== 'literal').map(part => [part.type, part.value]));
+    return values.year && values.month && values.day ? `${values.year}-${values.month}-${values.day}` : '';
+  };
   const dateLabel = value => {
-    const valueText = text(value);
+    const valueText = dateKey(value);
     if (!/^\d{4}-\d{2}-\d{2}$/.test(valueText)) return valueText || 'Not set';
     const [year, month, day] = valueText.split('-');
     return `${month}/${day}/${year}`;
@@ -42,7 +57,7 @@
     const status = lower(row.status);
     if (row.notApplicable) return { key: 'not-applicable', label: 'Not Applicable', icon: 'bi-dash-circle' };
     if (row.compliant === true || row.checked === true || row.isCompliant === true || ['completed', 'complied', 'approved'].includes(status)) return { key: 'complied', label: 'Complied', icon: 'bi-check-circle-fill' };
-    const due = text(row.dueDate || row.deadline || row.documentDueDate);
+    const due = dateKey(row.dueDate || row.deadline || row.documentDueDate);
     const overdue = due && /^\d{4}-\d{2}-\d{2}$/.test(due) && calendarDaysFromToday(due) < 0;
     if (overdue || ['expired', 'overdue'].includes(status)) return { key: 'overdue', label: 'Overdue', icon: 'bi-exclamation-triangle-fill' };
     if (['under review', 'for review', 'submitted', 'ongoing'].includes(status)) return { key: 'review', label: 'For Review', icon: 'bi-clock-fill' };
@@ -55,8 +70,9 @@
     return `${values.year}-${values.month}-${values.day}`;
   }
   function calendarDaysFromToday(date) {
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(text(date))) return null;
-    const [year, month, day] = text(date).split('-').map(Number);
+    const normalized = dateKey(date);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(normalized)) return null;
+    const [year, month, day] = normalized.split('-').map(Number);
     const [todayYear, todayMonth, todayDay] = todayManila().split('-').map(Number);
     return Math.round((Date.UTC(year, month - 1, day) - Date.UTC(todayYear, todayMonth - 1, todayDay)) / 86400000);
   }
@@ -71,8 +87,9 @@
     const recordCollected = records.reduce((sum, record) => sum + Math.max(0, num(record.collectedAmount ?? record.amountCollected ?? (['collected', 'paid', 'released'].includes(lower(record.status)) ? record.amount : 0))), 0);
     const collected = Math.min(total, explicitCollected !== undefined && explicitCollected !== '' ? Math.max(0, num(explicitCollected)) : current?.retentionCollected === true ? total : recordCollected);
     const outstanding = Math.max(0, total - collected);
-    const expectedDate = text(current?.retentionDueDate || current?.expectedRetentionCollectionDate || current?.retentionCollectionDate || current?.retentionExpectedDate || records.find(record => text(record.expectedDate || record.collectionDate || record.dueDate))?.expectedDate || records.find(record => text(record.collectionDate || record.dueDate))?.collectionDate || records.find(record => text(record.dueDate))?.dueDate);
-    const actualDate = text(current?.retentionCollectedDate || current?.retentionCollectionDateActual || records.find(record => text(record.collectedDate || record.collectionDateActual || record.date))?.collectedDate);
+    const expectedDateValue = current?.retentionDueDate || current?.expectedRetentionCollectionDate || current?.retentionCollectionDate || current?.retentionExpectedDate || records.find(record => dateKey(record.expectedDate || record.collectionDate || record.dueDate))?.expectedDate || records.find(record => dateKey(record.collectionDate || record.dueDate))?.collectionDate || records.find(record => dateKey(record.dueDate))?.dueDate;
+    const actualDateValue = current?.retentionCollectedDate || current?.retentionCollectionDateActual || records.find(record => dateKey(record.collectedDate || record.collectionDateActual || record.date))?.collectedDate;
+    const expectedDate = dateKey(expectedDateValue), actualDate = dateKey(actualDateValue);
     const days = expectedDate ? calendarDaysFromToday(expectedDate) : null;
     let status = 'Collection Date Not Set', tone = 'muted', label = status;
     if (total <= 0) { status = 'Not Applicable'; label = status; }
@@ -96,7 +113,7 @@
     const complied = applicable.filter(row => complianceState(row).key === 'complied').length;
     const pending = applicable.length - complied;
     const percent = applicable.length ? Math.round(complied / applicable.length * 100) : null;
-    const lastUpdated = rows.map(row => row.updatedAt || row.complianceDate || row.date || row.createdAt).filter(Boolean).sort().at(-1) || '';
+    const lastUpdated = rows.map(row => dateKey(row.updatedAt || row.complianceDate || row.date || row.createdAt)).filter(Boolean).sort().at(-1) || '';
     return { rows, states, applicable, complied, pending, percent, lastUpdated, status: percent === null ? 'Not Configured' : percent === 100 ? 'Fully Complied' : percent > 0 ? 'Partially Complied' : 'Not Yet Complied' };
   }
 
