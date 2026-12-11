@@ -1,0 +1,38 @@
+﻿{
+  "hosting": {
+    "public": ".",
+    "ignore": [
+      "firebase.json",
+      "database.rules.json",
+      "**/*.log",
+      ".firebaserc",
+      "firestore.rules",
+      "firestore.rules.migration-draft",
+      "SECURITY_MIGRATION.md",
+      "AUDIT_REPORT.md",
+      "tests/**",
+      "tools/**",
+      "normalized-migration-manifest.json",
+      "package*.json",
+      "firebase.emulator.json",
+      ".git/**",
+      ".firebase/**",
+      "kindrich_web.code-workspace",
+      "**/.*",
+      "**/node_modules/**"
+    ],
+    "rewrites": [
+      {
+        "source": "**",
+        "destination": "/index.html"
+      }
+    ]
+  },
+  "firestore": {
+    "rules": "firestore.rules",
+    "predeploy": ["node tools/firestore-deploy-guard.js"]
+  },
+  "database": {
+    "rules": "database.rules.json"
+  }
+}

@@ -1,0 +1,24 @@
+{
+  "rules": {
+    "presence": {
+      ".read": true,
+      "$uid": {
+        ".write": "auth != null && auth.provider != 'anonymous'",
+        ".validate": "newData.hasChildren(['username', 'online', 'lastSeenAt']) && newData.child('username').isString() && newData.child('online').isBoolean() && newData.child('lastSeenAt').isNumber()"
+      }
+    },
+    "projectPresence": {
+      ".read": true,
+      "$projectId": {
+        "$uid": {
+          ".write": "auth != null && auth.provider != 'anonymous'",
+          ".validate": "newData.hasChildren(['username', 'online', 'lastSeenAt']) && newData.child('username').isString() && newData.child('online').isBoolean() && newData.child('lastSeenAt').isNumber()"
+        }
+      }
+    },
+    "summary": {
+      ".read": true,
+      ".write": "auth != null && auth.provider != 'anonymous'"
+    }
+  }
+}
