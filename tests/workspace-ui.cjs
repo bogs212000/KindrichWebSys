@@ -93,6 +93,25 @@ async function run() {
     await page.waitForSelector('#kindrichProjectMonitoring');
     assert.match(await page.locator('#kindrichProjectMonitoring').innerText(),/1 of 2 applicable documents complied/);
     assert.match(await page.locator('#kindrichProjectMonitoring').innerText(),/Upcoming|Approaching/);
+    const normalizedDates = await page.evaluate(() => {
+      const monitor = window.kindrichProjectMonitoring;
+      const millis = Date.UTC(2026, 11, 10);
+      return [
+        monitor.normalizeDate({toMillis:()=>millis}),
+        monitor.normalizeDate({toDate:()=>new Date(millis)}),
+        monitor.normalizeDate({seconds:Math.floor(millis/1000),nanoseconds:0}),
+        monitor.normalizeDate(new Date(millis)),
+        monitor.normalizeDate('2026-12-10T00:00:00Z'),
+        monitor.normalizeDate('2026-12-10'),
+        monitor.normalizeDate(Math.floor(millis/1000)),
+        monitor.normalizeDate(millis),
+        monitor.normalizeDate(null),
+        monitor.normalizeDate(undefined),
+        monitor.normalizeDate('not-a-date')
+      ];
+    });
+    assert.deepEqual(normalizedDates.slice(0, 8), Array(8).fill('2026-12-10'), 'all supported timestamp forms normalize consistently');
+    assert.deepEqual(normalizedDates.slice(8), ['', '', ''], 'missing and invalid timestamps are safe');
     await page.click('[data-kindrich-toggle-documents]');
     assert.equal(await page.locator('.kindrich-checklist').isVisible(),true);
     await page.click('#back');
