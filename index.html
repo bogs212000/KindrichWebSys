@@ -58,6 +58,7 @@
     window.kindrichFirebaseConnecting('Connecting to Firebase...','Loading the latest confirmed data. Please wait.');
   })();
 </script>
+
 <!-- Legacy kindrich-purchase-outbox replay disabled; existing browser data retained for recovery. -->
 <script>
   window.addEventListener('offline',()=>window.kindrichFirebaseConnectionFailed?.('Internet connection is unavailable. Your local work is preserved while Firebase reconnects.'));
@@ -5703,6 +5704,38 @@ body.dark-mode table tbody tr.pending-delete-row:hover > td{background:#5c303a!i
   const baseDashboard=dashboard;dashboard=function(){const result=baseDashboard.apply(this,arguments);requestAnimationFrame(()=>{const list=projects(),financial=list.map(formula),summary=document.querySelector('.dashboard-summary');if(!summary)return;const values={'Overall Total Project Costs':financial.reduce((sum,item)=>sum+num(item.total),0),'Overall Remaining Budget':financial.reduce((sum,item)=>sum+num(item.balance),0),'Estimated Actual Profit':financial.reduce((sum,item)=>sum+num(item.balance)+num(item.retentionHeld),0)};summary.querySelectorAll('.card').forEach(card=>{const label=card.querySelector('label')?.textContent.trim(),value=values[label];if(value===undefined)return;KindrichLiveView.amount(card,value)})});return result};
   const baseProjectList=projectList;projectList=function(){const result=baseProjectList.apply(this,arguments);requestAnimationFrame(()=>document.querySelectorAll('#projectCards .project-card').forEach(card=>{const id=card.querySelector('[data-project]')?.dataset.project,p=(db.projects||[]).find(row=>String(row.id)===String(id)),stats=card.querySelector('.project-card-stats');if(!p||!stats)return;const values=formula(p);[['Remaining',values.balance],['Total Project Costs',values.total],['Estimated Actual Profit',window.actualProjectProfit(p)]].forEach(([label,value])=>{const row=[...stats.children].find(item=>item.querySelector('span')?.textContent.trim()===label);if(row)row.querySelector('b').textContent=money(value)})}));return result};
 })()
+</script>
+<script id="kindrich-project-id-header">
+(function(){
+  const syncProjectId=()=>{
+    const heading=document.getElementById('heading');
+    let badge=document.getElementById('kindrichProjectIdHeader');
+    const active=typeof page!=='undefined'&&page==='detail'&&typeof project==='function'?project():null;
+    if(!heading||!active||active.id==null||String(active.id)===''){
+      badge?.remove();
+      return;
+    }
+    if(!badge){
+      badge=document.createElement('div');
+      badge.id='kindrichProjectIdHeader';
+      badge.className='kindrich-project-id';
+      badge.setAttribute('aria-label','Project ID');
+      heading.insertAdjacentElement('afterend',badge);
+    }
+    badge.textContent='Project ID: '+String(active.id);
+    badge.title='Project ID: '+String(active.id);
+  };
+  const baseRender=render;
+  render=function(){
+    const result=baseRender.apply(this,arguments);
+    requestAnimationFrame(syncProjectId);
+    return result;
+  };
+  const style=document.createElement('style');
+  style.textContent='.kindrich-project-id{margin-top:4px;color:var(--muted,#718096);font-size:11px;font-weight:700;letter-spacing:.01em;word-break:break-all}.dark-mode .kindrich-project-id{color:#a9bdd8}@media(max-width:760px){.kindrich-project-id{font-size:10px;max-width:calc(100vw - 34px)}}';
+  document.head.appendChild(style);
+  requestAnimationFrame(syncProjectId);
+})();
 </script>
 
 
