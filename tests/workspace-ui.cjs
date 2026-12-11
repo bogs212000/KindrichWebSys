@@ -26,7 +26,8 @@ async function run() {
       const file = path.resolve(root,decodeURIComponent(url.pathname.slice(1) || 'index.html'));
       if (!file.startsWith(root+path.sep) || !fs.existsSync(file)) return route.abort();
       if (file === path.join(root,'index.html')) {
-        const html = fs.readFileSync(file,'utf8').replace(/<script type="module">[\s\S]*?<\/script>/g,'');
+        let html = fs.readFileSync(file,'utf8').replace(/<script type="module">[\s\S]*?<\/script>/g,'');
+        if (process.env.PERF_BASELINE === '1') html = html.replace(/<script src="assets\/performance\.js"><\/script>/g,'');
         return route.fulfill({contentType:'text/html; charset=utf-8',body:html});
       }
       return route.fulfill({path:file});
@@ -59,7 +60,13 @@ async function run() {
       loggedIn = true;
       render();
     });
-    const go = key=>page.locator('#nav [data-nav="'+key+'"]').click();
+    const navigationTimings = [];
+    const go = async key => {
+      const started = Date.now();
+      await page.locator('#nav [data-nav="'+key+'"]').click();
+      await page.waitForFunction(expected=>document.querySelector('#nav .active')?.dataset.nav===expected,key);
+      navigationTimings.push(Date.now()-started);
+    };
     const fits = async name => assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth <= innerWidth+1),name+' has horizontal overflow');
     const hasProfit = () => page.waitForFunction(()=>{
       const card = [...document.querySelectorAll('.dashboard-summary .card')].find(x=>x.querySelector('label')?.textContent==='Estimated Actual Profit');
@@ -127,6 +134,11 @@ async function run() {
     await page.locator('.project-card-title[data-project="123"]').click();
     assert.equal(await page.locator('.project-summary h3').innerText(),'Legacy numeric project');
     assert.deepEqual(errors,[]);
+    const performanceReport = await page.evaluate(()=>window.kindrichPerformanceReport?.());
+    const sorted = navigationTimings.slice().sort((a,b)=>a-b);
+    const median = sorted.length ? sorted[Math.floor(sorted.length/2)] : 0;
+    const p95 = sorted.length ? sorted[Math.min(sorted.length-1,Math.ceil(sorted.length*.95)-1)] : 0;
+    console.log(JSON.stringify({navigationSamples:navigationTimings.length,navigationMedianMs:median,navigationP95Ms:p95,performanceReport}));
     console.log('Verified '+modules.length+' modules, '+labels.length+' project tabs, purchase entry, dashboard totals, and responsive layouts.');
   } finally {
     await browser.close();
