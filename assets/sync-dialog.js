@@ -73,12 +73,11 @@
       check();
     });
   }
-  async function reconnectFirebase(label = 'Reconnect Firebase') {
-    if (activeOperation) throw Object.assign(new Error('Another synchronization recovery operation is already running'), {code:'sync/in-flight'});
+  async function reconnectFirebase(label = 'Reconnect Firebase', internal = false) {
+    if (activeOperation && !internal) throw Object.assign(new Error('Another synchronization recovery operation is already running'), {code:'sync/in-flight'});
     if (!isAuthenticated()) throw Object.assign(new Error('Sign in with an authenticated Firebase account before reconnecting'), {code:'auth/required'});
     if (!navigator.onLine) throw Object.assign(new Error('The browser is offline. Reconnect when internet access is available.'), {code:'sync/offline'});
-    activeOperation = {type:'reconnect',label,started:Date.now()};
-    diagnosticToken += 1;
+    if (!internal) { activeOperation = {type:'reconnect',label,started:Date.now()}; diagnosticToken += 1; }
     const token = diagnosticToken;
     const draft = syncDraft, actionError = syncActionError, lastAck = syncLastAck;
     try {
@@ -95,7 +94,7 @@
       if (syncError) throw new Error(syncErrorLabel(syncError));
       return true;
     } finally {
-      activeOperation = null;
+      if (!internal) activeOperation = null;
       syncStatus();
     }
   }
@@ -140,7 +139,7 @@
       let rows = diagnosticRows();
       const needsRepair = rows.some(row => !row[1] && ['Internet connection','Firestore listeners','Realtime Database'].includes(row[0]));
       if (needsRepair && navigator.onLine && isAuthenticated() && !syncRunning) {
-        try { await reconnectFirebase('Diagnose and Fix'); } catch (_) {}
+        try { await reconnectFirebase('Diagnose and Fix', true); } catch (_) {}
         if (token !== diagnosticToken) throw Object.assign(new Error('Diagnosis cancelled'), {code:'sync/cancelled'});
         rows = diagnosticRows();
       }

@@ -1388,6 +1388,11 @@ window.getKindrichLocalCacheStatus=async()=>{const counts={};if(syncIdentity())f
 window.getKindrichLocalCacheGroup=async key=>syncIdentity()?syncCore.clone((syncConfirmed?.[key]||[]).map(row=>{const {password,...safe}=row;return safe})):[];
 window.kindrichScheduleRemoteRender=()=>{if(syncDeferred)applyWorkspaceSnapshot()};
 window.refreshActiveProjectTab=()=>{if(page==='detail'&&!document.querySelector('.modal.show'))detail()};
+// Expose a read-only synchronization bridge for the recovery dialog. The
+// synchronization state itself remains owned by this Firebase module.
+for(const key of ['syncError','syncDraft','syncActionError','syncServerReady','syncRunning','syncLastAck','syncDiagnostics','syncListeners','syncProjectListeners','syncConfirmed','syncOwner','syncEpoch','syncCachedOnly','syncLocalReady','syncActive','syncDeferred','syncShared','syncProjectsReady','syncRecordReady'])Object.defineProperty(window,key,{configurable:true,get:()=>eval(key),set:value=>{eval(key+'=value')}});
+window.syncIdentity=syncIdentity;window.syncErrorLabel=syncErrorLabel;window.syncStatus=syncStatus;window.clearSyncListeners=clearSyncListeners;window.startFirestoreListeners=startFirestoreListeners;window.applyWorkspaceSnapshot=applyWorkspaceSnapshot;window.scheduleRealtimeSummary=scheduleRealtimeSummary;window.restoreConfirmedAfterFailure=restoreConfirmedAfterFailure;window.commitKindrichChanges=commitKindrichChanges;window.syncCore=syncCore;
+const originalSyncDialog=showSyncDetails;showSyncDetails=function(){return window.kindrichOpenSyncDialog?window.kindrichOpenSyncDialog():originalSyncDialog()};window.showSyncDetails=showSyncDetails;
 
 if(window.firebaseAuthUser)startFirestoreListeners();
 if(!localSyncDevelopment)isSupported().then(supported => { if (supported) getAnalytics(firebaseApp); });
