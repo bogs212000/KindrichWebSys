@@ -36,6 +36,9 @@ async function run() {
     page.on('pageerror',error=>errors.push(error.message));
     page.setDefaultTimeout(6500);
     await page.goto(origin);
+    // The UI fixture intentionally removes the Firebase module. Mark the
+    // connection as complete so the fixture can exercise the local shell.
+    await page.evaluate(()=>window.kindrichFirebaseConnected?.());
     await page.click('#krPasswordToggle');
     assert.equal(await page.locator('#loginPassword').getAttribute('type'),'text');
     await page.click('#krResetPassword');

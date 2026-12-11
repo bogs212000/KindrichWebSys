@@ -9,6 +9,13 @@
   #kindrichLoadingOverlay.show{display:flex}
   #kindrichLoadingOverlay .loading-box{display:flex;align-items:center;gap:10px;padding:13px 18px;border:1px solid #32456d;border-radius:10px;background:#101e3e;color:#eef4ff;box-shadow:0 14px 45px rgba(0,0,0,.32);font:600 13px Arial,sans-serif}
   #kindrichLoadingOverlay .loading-spinner{width:18px;height:18px;border:3px solid rgba(255,255,255,.28);border-top-color:#63d1ff;border-radius:50%;animation:kindrichLoadingSpin .75s linear infinite}
+  #kindrichFirebaseConnectingOverlay{position:fixed;inset:0;z-index:100001;display:none;align-items:center;justify-content:center;background:rgba(6,12,28,.38);backdrop-filter:blur(7px);-webkit-backdrop-filter:blur(7px)}
+  #kindrichFirebaseConnectingOverlay.show{display:flex}
+  #kindrichFirebaseConnectingOverlay .firebase-connecting-box{min-width:280px;max-width:calc(100vw - 32px);padding:22px 24px;border:1px solid #415b8d;border-radius:12px;background:#101e3e;color:#eef4ff;box-shadow:0 18px 55px rgba(0,0,0,.38);text-align:center;font:600 14px Arial,sans-serif}
+  #kindrichFirebaseConnectingOverlay .firebase-connecting-box p{margin:10px 0 0;color:#b8c8e6;font-size:12px;font-weight:400;line-height:1.45}
+  #kindrichFirebaseConnectingOverlay .loading-spinner{width:28px;height:28px;margin:0 auto 4px;border:3px solid rgba(255,255,255,.25);border-top-color:#63d1ff;border-radius:50%;animation:kindrichLoadingSpin .75s linear infinite}
+  #kindrichFirebaseConnectingOverlay.error .firebase-connecting-box{border-color:#9b5361}
+  #kindrichFirebaseConnectingOverlay.error .loading-spinner{border-top-color:#ff8798;animation:none}
   #kindrichSaveIndicator{position:fixed;right:18px;bottom:18px;z-index:100000;display:none;align-items:center;gap:8px;padding:8px 11px;border:1px solid #b9c9e5;border-radius:999px;background:#fff;color:#17233a;box-shadow:0 6px 20px rgba(23,35,58,.18);font:600 12px Arial,sans-serif}
   #kindrichSaveIndicator.show{display:flex}
   #kindrichSaveIndicator .loading-spinner{width:12px;height:12px;border-width:2px;border-color:#c8d3e6;border-top-color:#315da8}
@@ -36,9 +43,26 @@
     window.kindrichSaveQueued=function(count){setSaveIndicator('saving','Awaiting Firebase acknowledgement',0)};
     window.kindrichSaveSuccess=function(){setSaveIndicator('success','Saved',1800);hideSaveOverlay(500)};
     window.kindrichSaveFailure=function(message){setSaveIndicator('error',message||'Save failed — not acknowledged',message?0:4500);hideSaveOverlay(0)};
+    function firebaseConnectionOverlay(){
+      let element=document.getElementById('kindrichFirebaseConnectingOverlay');
+      if(element)return element;
+      element=document.createElement('div');element.id='kindrichFirebaseConnectingOverlay';element.setAttribute('role','dialog');element.setAttribute('aria-modal','true');element.setAttribute('aria-live','polite');element.setAttribute('aria-busy','true');
+      element.innerHTML='<div class="firebase-connecting-box"><span class="loading-spinner" aria-hidden="true"></span><div data-firebase-connecting-message>Connecting to Firebase...</div><p data-firebase-connecting-detail>Loading the latest confirmed data. Please wait.</p></div>';
+      (document.body||document.documentElement).appendChild(element);return element;
+    }
+    window.kindrichFirebaseConnecting=function(message,detail){
+      const element=firebaseConnectionOverlay();element.classList.remove('error');element.querySelector('[data-firebase-connecting-message]').textContent=message||'Connecting to Firebase...';element.querySelector('[data-firebase-connecting-detail]').textContent=detail||'Loading the latest confirmed data. Please wait.';element.setAttribute('aria-busy','true');element.classList.add('show');
+    };
+    window.kindrichFirebaseConnected=function(){const element=document.getElementById('kindrichFirebaseConnectingOverlay');if(!element)return;element.classList.remove('show','error');element.setAttribute('aria-busy','false')};
+    window.kindrichFirebaseConnectionFailed=function(message){const element=firebaseConnectionOverlay();element.classList.add('show','error');element.querySelector('.loading-spinner').setAttribute('aria-hidden','true');element.querySelector('[data-firebase-connecting-message]').textContent='Firebase connection failed';element.querySelector('[data-firebase-connecting-detail]').textContent=message||'The confirmed data could not be loaded. Check your internet connection and try again.';element.setAttribute('aria-busy','false')};
+    window.kindrichFirebaseConnecting('Connecting to Firebase...','Loading the latest confirmed data. Please wait.');
   })();
 </script>
 <!-- Legacy kindrich-purchase-outbox replay disabled; existing browser data retained for recovery. -->
+<script>
+  window.addEventListener('offline',()=>window.kindrichFirebaseConnectionFailed?.('Internet connection is unavailable. Your local work is preserved while Firebase reconnects.'));
+  window.addEventListener('online',()=>{if(!window.firebaseWorkspaceReady)window.kindrichFirebaseConnecting?.('Reconnecting to Firebase...','Checking for the latest confirmed data.');});
+</script>
 
 <script>
 (function(){
@@ -1286,7 +1310,7 @@ function applyWorkspaceSnapshot(){
   if(pendingViewFrame)return;
   pendingViewFrame=requestAnimationFrame(()=>{
     pendingViewFrame=0;
-    publishWorkspaceView().catch(error=>{syncError='Workspace view failed: '+error.message;syncStatus();console.error(error)});
+    publishWorkspaceView().catch(error=>{syncError='Workspace view failed: '+error.message;window.kindrichFirebaseConnectionFailed?.(syncError);syncStatus();console.error(error)});
   });
 }
 async function publishWorkspaceView(){
@@ -1301,7 +1325,7 @@ async function publishWorkspaceView(){
   // The first confirmed read supplies the application account that maps to the Auth UID.
   const owner=firebaseAuth.currentUser?.uid;
   if(epoch!==syncEpoch||revision!==viewRevision)return;
-  syncConfirmed=next;syncServerReady=true;syncCachedOnly=false;window.firebaseWorkspaceReady=true;window.realtimeStatus='live';
+  syncConfirmed=next;syncServerReady=true;syncCachedOnly=false;window.firebaseWorkspaceReady=true;window.realtimeStatus='live';window.kindrichFirebaseConnected?.();
   const view=next;
   const changed=new Set(Object.keys({...prior,...next}).filter(key=>!prior||!syncCore.eq(prior[key],next[key])));
   window.kindrichApplyingRemoteSnapshot=applyingRemote=true;
