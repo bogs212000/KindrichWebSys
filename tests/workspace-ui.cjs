@@ -51,10 +51,12 @@ async function run() {
       db.activeUser = 'review';
       db.roles = [{id:'admin',name:'Admin',nav:navDefs.map(([key])=>key),tabs:tabDefs.map(([key])=>key)}];
       db.projects = [
-        {id:'qa-a',code:'QA-014',name:'Warehouse rehabilitation',company:'finebuild',status:'Ongoing',budget:1950000},
+        {id:'qa-a',code:'QA-014',name:'Warehouse rehabilitation',company:'finebuild',status:'Ongoing',budget:1950000,retentionPercent:10,retentionDueDate:'2026-12-25'},
         {id:'qa-b',code:'QA-015',name:'Drainage improvements',company:'finebuild',status:'Completed',budget:1000000},
         {id:123,code:'LEG-123',name:'Legacy numeric project',company:'finebuild',status:'Active',budget:250000}
       ];
+      db.complianceDocumentTemplates = [{id:'qa-template-1',name:'Completion Certificate'},{id:'qa-template-2',name:'Safety Clearance'}];
+      db.complianceDocuments = [{id:'qa-compliance-1',project:'qa-a',templateId:'qa-template-1',documentName:'Completion Certificate',status:'Completed',complianceDate:'2026-12-10',remarks:'Approved'}];
       db.items = [{id:'qa-item',project:'qa-a',description:'Reinforcing bar',unit:'pcs',qty:400,unitCost:225}];
       db.purchases = [{id:'qa-purchase',project:'qa-a',itemId:'qa-item',description:'Reinforcing bar',qty:100,unitCost:223.45,date:todayLocal()}];
       loggedIn = true;
@@ -88,6 +90,11 @@ async function run() {
     assert.ok(await page.locator('#projectCards table').isVisible());
     await page.click('#projectViewToggle');
     await page.locator('.project-card-title[data-project="qa-a"]').click();
+    await page.waitForSelector('#kindrichProjectMonitoring');
+    assert.match(await page.locator('#kindrichProjectMonitoring').innerText(),/1 of 2 applicable documents complied/);
+    assert.match(await page.locator('#kindrichProjectMonitoring').innerText(),/Upcoming|Approaching/);
+    await page.click('[data-kindrich-toggle-documents]');
+    assert.equal(await page.locator('.kindrich-checklist').isVisible(),true);
     assert.equal(await page.locator('.detail-summary [data-collection-difference-card]').count(),1,
       'Collected vs Expenses Difference remains available in project details');
     await page.click('.kr-breakdown-toggle');
