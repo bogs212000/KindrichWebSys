@@ -95,6 +95,14 @@ async function run() {
     assert.match(await page.locator('#kindrichProjectMonitoring').innerText(),/Upcoming|Approaching/);
     await page.click('[data-kindrich-toggle-documents]');
     assert.equal(await page.locator('.kindrich-checklist').isVisible(),true);
+    await page.click('#back');
+    await page.locator('.project-card-title[data-project="qa-b"]').click();
+    await page.waitForTimeout(80);
+    assert.equal(await page.locator('#kindrichProjectMonitoring').count(),0,
+      'Projects without retention or checked compliance do not show the monitor');
+    await page.click('#back');
+    await page.locator('.project-card-title[data-project="qa-a"]').click();
+    await page.waitForSelector('#kindrichProjectMonitoring');
     assert.equal(await page.locator('.detail-summary [data-collection-difference-card]').count(),1,
       'Collected vs Expenses Difference remains available in project details');
     await page.click('.kr-breakdown-toggle');

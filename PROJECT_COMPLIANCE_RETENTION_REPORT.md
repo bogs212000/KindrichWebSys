@@ -29,6 +29,8 @@ Every Project Details page now includes a stable **Document Compliance** monitor
 - Last updated information.
 - Expandable checklist and a button to open the existing Documents Compliance tab.
 
+The monitor is displayed per project only when that project has retention information (retention amount, collection date, or collected amount) or at least one complied document. Projects with neither are kept compact and do not receive an empty monitoring block.
+
 Configured templates are merged with project records by `templateId` or document name. Unmatched configured documents remain pending. Additional project-specific records remain visible. Documents marked Not Applicable are excluded from required/compliance percentage calculations.
 
 Formula:
@@ -62,7 +64,7 @@ The existing Firebase source remains authoritative. Unconfirmed local data is no
 
 ## Modified files
 
-- `assets/project-monitoring.js` — new monitoring calculations, UI, countdown logic, and realtime-safe refresh binding.
+- `assets/project-monitoring.js` — monitoring calculations, conditional UI, countdown logic, legacy-overlay cleanup, and realtime-safe refresh binding.
 - `index.html` — loads the monitoring module after the existing application and synchronization modules.
 - `tests/workspace-ui.cjs` — adds isolated synthetic compliance and retention UI coverage.
 
@@ -82,7 +84,7 @@ The existing Firebase source remains authoritative. Unconfirmed local data is no
 - `node tests/financial-regression.js` — passed.
 - `node tests/sync-regression.js` — passed, 21 checks.
 - `node tests/rolling-animation.js` — passed.
-- `npm.cmd run test:ui` — passed with synthetic data, including compliance counts, retention status, checklist expansion, 12 modules, 17 project tabs, and responsive layout checks.
+- `npm.cmd run test:ui` — passed with synthetic data, including compliance counts, retention status, checklist expansion, no-monitoring behavior for an unconfigured project, 12 modules, 17 project tabs, and responsive layout checks.
 - `node --check assets/project-monitoring.js` — passed.
 - `node tests/sync-dialog-static.cjs` — passed.
 - `git diff --check` — passed.
