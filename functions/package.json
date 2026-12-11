@@ -1,0 +1,16 @@
+{
+  "name": "kindrich-functions",
+  "private": true,
+  "main": "index.js",
+  "engines": {
+    "node": "22"
+  },
+  "dependencies": {
+    "firebase-admin": "^13.0.2",
+    "firebase-functions": "^6.3.2"
+  },
+  "overrides": {
+    "@firebase/database-types": "1.0.22",
+    "@firebase/util": "1.15.3"
+  }
+}

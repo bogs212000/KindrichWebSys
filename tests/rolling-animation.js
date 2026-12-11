@@ -2,14 +2,14 @@ const assert=require('node:assert/strict');
 const fs=require('node:fs');
 const vm=require('node:vm');
 const html=fs.readFileSync('index.html','utf8');
-const start=html.lastIndexOf('(function(){');
+const start=html.lastIndexOf('(function(){',html.indexOf('const activeCounters=new WeakMap()'));
 const script=html.slice(start,html.indexOf('</script>',start)).replace('window.kindrichCurrencyCounterScan=scan;','window.kindrichCurrencyCounterScan=scan;window.testAnimate=animate;');
 const frames=[],timers=[];
 let reduced=false;
 const context={page:'dashboard',company:'trading',projectId:null,Map,Number,String,Array,Math,document:{getElementById:()=>null,createElement:()=>({}),createTextNode:text=>({textContent:text}),head:{appendChild(){}},body:{},querySelectorAll:()=>[]},window:{matchMedia:()=>({matches:reduced})},MutationObserver:class{observe(){}},requestAnimationFrame:fn=>frames.push(fn),setTimeout:fn=>timers.push(fn)};
 vm.runInNewContext(script,context);
 function amount(text,label='Budget'){
-  return {dataset:{},children:[],classList:{add(){}},isConnected:true,offsetHeight:20,strips:[],_text:text,
+  return {dataset:{},children:[],classList:{add(){},contains(){return false}},isConnected:true,offsetHeight:20,strips:[],_text:text,
     closest(selector){if(selector.includes('hidden'))return null;if(selector==='.card')return {querySelector:()=>({textContent:label})};if(selector==='.detail-summary')return null;return {}},
     setAttribute(){},get textContent(){return this._text},set textContent(value){this._text=value;this.children=[];this.strips=[]},
     replaceChildren(...nodes){this.children=nodes;nodes.forEach(node=>node.parentNode=this)},

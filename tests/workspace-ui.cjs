@@ -42,12 +42,14 @@ async function run() {
     assert.ok(await page.locator('#krRecoveryStatus').isVisible());
     await page.evaluate(()=>{
       window.firebaseWorkspaceReady = true;
+      window.commitKindrichChanges=async workspace=>{window.qaPurchase=structuredClone(workspace.purchases.at(-1))};
       db.users = [{id:'review',username:'Layout reviewer',role:'admin'}];
       db.activeUser = 'review';
       db.roles = [{id:'admin',name:'Admin',nav:navDefs.map(([key])=>key),tabs:tabDefs.map(([key])=>key)}];
       db.projects = [
         {id:'qa-a',code:'QA-014',name:'Warehouse rehabilitation',company:'finebuild',status:'Ongoing',budget:1950000},
-        {id:'qa-b',code:'QA-015',name:'Drainage improvements',company:'finebuild',status:'Completed',budget:1000000}
+        {id:'qa-b',code:'QA-015',name:'Drainage improvements',company:'finebuild',status:'Completed',budget:1000000},
+        {id:123,code:'LEG-123',name:'Legacy numeric project',company:'finebuild',status:'Active',budget:250000}
       ];
       db.items = [{id:'qa-item',project:'qa-a',description:'Reinforcing bar',unit:'pcs',qty:400,unitCost:225}];
       db.purchases = [{id:'qa-purchase',project:'qa-a',itemId:'qa-item',description:'Reinforcing bar',qty:100,unitCost:223.45,date:todayLocal()}];
@@ -61,6 +63,8 @@ async function run() {
       return card?.querySelector('strong')?.textContent.includes(money(projects().reduce((value,p)=>value+window.actualProjectProfit(p),0)));
     });
     await hasProfit();
+    assert.equal(await page.locator('.dashboard-summary [data-collection-difference-card]').count(),0,
+      'Collected vs Expenses Difference should not appear on the Dashboard');
     await go('projects');
     await page.selectOption('#krProjectStatus','Completed');
     assert.equal(await page.locator('.project-card').count(),1);
@@ -74,6 +78,8 @@ async function run() {
     assert.ok(await page.locator('#projectCards table').isVisible());
     await page.click('#projectViewToggle');
     await page.locator('.project-card-title[data-project="qa-a"]').click();
+    assert.equal(await page.locator('.detail-summary [data-collection-difference-card]').count(),1,
+      'Collected vs Expenses Difference remains available in project details');
     await page.click('.kr-breakdown-toggle');
     assert.equal(await page.locator('#krCostCards').isVisible(),false);
     await page.click('.kr-breakdown-toggle');
@@ -91,7 +97,7 @@ async function run() {
     assert.equal(Number(await page.locator('#modal [name=purchaseAmount]').inputValue()),246.912);
     await page.locator('#modal [type=submit]').click();
     await page.waitForFunction(()=>db.purchases.some(record=>record.qty===2 && record.unitCost===123.456));
-    await page.waitForFunction(async()=>(await window.kindrichPurchaseQueue.readAll()).some(entry=>entry.record?.unitCost===123.456));
+    await page.waitForFunction(()=>window.qaPurchase?.unitCost===123.456);
     await page.setViewportSize({width:1024,height:768});
     await page.click('#themeToggle');
     const modules = await page.locator('#nav [data-nav]').evaluateAll(nodes=>nodes.map(x=>x.dataset.nav));
@@ -114,6 +120,9 @@ async function run() {
       await page.setViewportSize({width,height:850});
       await fits(width+'px');
     }
+    await page.evaluate(()=>{company='finebuild';page='projects';render()});
+    await page.locator('.project-card-title[data-project="123"]').click();
+    assert.equal(await page.locator('.project-summary h3').innerText(),'Legacy numeric project');
     assert.deepEqual(errors,[]);
     console.log('Verified '+modules.length+' modules, '+labels.length+' project tabs, purchase entry, dashboard totals, and responsive layouts.');
   } finally {

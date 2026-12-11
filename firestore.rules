@@ -17,28 +17,55 @@ service cloud.firestore {
       return approvedUser()
         && get(/databases/$(database)/documents/authorizedUsers/$(request.auth.uid)).data.admin == true;
     }
+    function isServerManagedRecordCollection(field) {
+      return [
+        'items', 'purchases', 'manpower', 'manpowerApprovals', 'expenses',
+        'canvassing', 'forwarded', 'vouchering', 'payed', 'deliveries',
+        'heavyEquipment', 'itemConversions', 'purchaseRequests', 'savedRfqs',
+        'warranties', 'sop', 'complianceDocuments'
+      ].hasAny([field]);
+    }
     match /workspaces/main {
       allow read, write: if false;
     }
     match /sharedData/{field} {
       allow read: if request.auth != null;
-      allow write: if approvedUser();
+      allow write: if approvedUser()
+        && !isServerManagedRecordCollection(field)
+        && (!(field in ['users', 'roles']) || approvedAdmin());
     }
     match /projects/{projectId} {
       allow read: if request.auth != null;
-      allow write: if approvedUser();
+      allow create: if approvedUser()
+        && !request.resource.data.keys().hasAny([
+          'items', 'purchases', 'manpower', 'manpowerApprovals', 'expenses',
+          'canvassing', 'forwarded', 'vouchering', 'payed', 'deliveries',
+          'heavyEquipment', 'itemConversions', 'purchaseRequests', 'savedRfqs',
+          'warranties', 'sop', 'complianceDocuments'
+        ]);
+      allow update: if approvedUser()
+        && !request.resource.data.diff(resource.data).affectedKeys().hasAny([
+          'items', 'purchases', 'manpower', 'manpowerApprovals', 'expenses',
+          'canvassing', 'forwarded', 'vouchering', 'payed', 'deliveries',
+          'heavyEquipment', 'itemConversions', 'purchaseRequests', 'savedRfqs',
+          'warranties', 'sop', 'complianceDocuments'
+        ]);
+      allow delete: if false;
     }
     match /projects/{projectId}/records/{recordId} {
       allow read: if request.auth != null;
-      allow write: if approvedUser();
+      allow create, update: if approvedUser();
+      allow delete: if false;
     }
     match /users/{userId} {
       allow read: if request.auth != null;
-      allow write: if approvedUser();
+      allow create, update: if approvedAdmin();
+      allow delete: if false;
     }
     match /logs/{logId} {
       allow read: if request.auth != null;
-      allow write: if approvedUser();
+      allow create, update: if approvedUser();
+      allow delete: if false;
     }
     match /plannerEvents/{eventId} {
       allow read: if request.auth != null;

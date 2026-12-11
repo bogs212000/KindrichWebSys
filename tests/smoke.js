@@ -53,7 +53,7 @@ assert.match(html, /Orphaned project references/);
 assert.match(html, /kindrichSyncStatus/);
 assert.match(html, /kindrichSyncWrapped/);
 assert.match(html, /getFirebaseSyncState/);
-assert.match(html, /syncServerReady=true;window\.realtimeStatus='live';window\.firebaseWorkspaceReady=true/);
+assert.match(html, /syncServerReady=true;syncCachedOnly=false;window\.firebaseWorkspaceReady=true;window\.realtimeStatus='live'/);
 assert.match(html, /Pending save/);
 assert.match(html, /actorUid/);
 assert.match(migrationRules, /request\.resource\.data\.actorUid == request\.auth\.uid/);
