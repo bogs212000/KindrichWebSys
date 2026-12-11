@@ -121,8 +121,9 @@
     existing.filter(item=>!used.has(item.id)).forEach(item=>rows.push({...item,compliant:item.compliant===true||item.status==='Completed',complianceDate:item.complianceDate||item.date||'',isTemplate:false}));
     return rows;
   };
-  const saveComplianceRow=row=>{let record=row.id?(db.complianceDocuments||[]).find(item=>item.id===row.id):null;if(!record){record={id:uid(),project:projectId,templateId:row.templateId,documentName:row.documentName,createdAt:todayLocal()};db.complianceDocuments.push(record)}record.documentName=row.documentName;record.templateId=row.templateId||record.templateId;record.compliant=!!row.compliant;record.status=record.compliant?'Completed':'Not Started';record.complianceDate=row.complianceDate||'';record.date=record.complianceDate||record.date||'';record.remarks=row.remarks||'';writeLog('Update','Compliance Document',record.documentName);save()};
+  const saveComplianceRow=row=>{let record=row.id?(db.complianceDocuments||[]).find(item=>item.id===row.id):null;if(!record){record={id:uid(),project:projectId,templateId:row.templateId,documentName:row.documentName,createdAt:todayLocal()};db.complianceDocuments.push(record)}record.documentName=row.documentName;record.templateId=row.templateId||record.templateId;record.compliant=!!row.compliant;record.status=record.compliant?'Completed':'Not Started';record.complianceDate=row.complianceDate||'';record.date=record.complianceDate||record.date||'';record.remarks=row.remarks||'';record.updatedAt=new Date().toISOString();writeLog('Update','Compliance Document',record.documentName);return save()};
   window.kindrichComplianceTemplateRendererReady=true;
+  window.kindrichSaveComplianceRow=saveComplianceRow;
   const baseDetailWithTemplateDocuments=detail;
   detail=function(){
     baseDetailWithTemplateDocuments.apply(this,arguments);
@@ -288,7 +289,7 @@ html{background:var(--bg)}body{background:radial-gradient(circle at 74% -10%,rgb
       <details class="kr-popover account-actions"><summary aria-label="Account menu" title="Account menu"><span id="profileBadge" class="profile-badge"></span><i class="bi bi-chevron-down" aria-hidden="true"></i></summary><div class="kr-menu"><strong id="krUser"></strong><small id="krRole"></small><button class="btn secondary" id="logout"><i class="bi bi-box-arrow-right"></i> Sign out</button></div></details>
     </div>
   </header>
-  <div class="kr-page-title"><div><div class="eyebrow" id="subtitle">Multi-company workspace</div><h1 id="heading">Dashboard</h1><div id="dashboardClock" class="dashboard-clock"></div></div><div class="kr-page-actions"><span class="top-app-version" title="Application deployment version">Version <strong id="appVersion">2026.12.11.11</strong></span><button class="btn" id="add">Add Project</button></div></div>
+  <div class="kr-page-title"><div><div class="eyebrow" id="subtitle">Multi-company workspace</div><h1 id="heading">Dashboard</h1><div id="dashboardClock" class="dashboard-clock"></div></div><div class="kr-page-actions"><span class="top-app-version" title="Application deployment version">Version <strong id="appVersion">2026.12.11.18</strong></span><button class="btn" id="add">Add Project</button></div></div>
   <div id="content"></div>
 </main>
 <section class="login-screen" id="loginScreen">
@@ -306,7 +307,7 @@ html{background:var(--bg)}body{background:radial-gradient(circle at 74% -10%,rgb
 <script src="https://cdn.jsdelivr.net/npm/jszip@3.10.1/dist/jszip.min.js"></script>
 
 <script>
-const KINDRICH_APP_VERSION='2026.12.11.11';
+const KINDRICH_APP_VERSION='2026.12.11.18';
 const appVersionElement=document.getElementById('appVersion');
 if(appVersionElement)appVersionElement.textContent=KINDRICH_APP_VERSION;
 const localDate=d=>{let x=d instanceof Date?d:new Date(d);return `${x.getFullYear()}-${String(x.getMonth()+1).padStart(2,'0')}-${String(x.getDate()).padStart(2,'0')}`},todayLocal=()=>localDate(new Date()),$=id=>document.getElementById(id),num=n=>{let v=String(n??'').replace(/[^0-9.-]/g,'');return Number(v)||0},money=n=>'₱'+num(n).toLocaleString('en-PH',{minimumFractionDigits:2,maximumFractionDigits:2}),preciseMoney=n=>'₱'+num(n).toLocaleString('en-PH',{minimumFractionDigits:0,maximumFractionDigits:15}),esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])),formatMoneyValue=v=>{let s=String(v??'').replace(/[^0-9.]/g,''),parts=s.split('.'),whole=parts.shift()||'';whole=whole.replace(/^0+(?=\d)/,'').replace(/\B(?=(\d{3})+(?!\d))/g,',');return whole+(parts.length?'.'+parts.join('').slice(0,2):'')},formatPreciseMoneyValue=v=>{let s=String(v??'').replace(/,/g,'').replace(/[^0-9.-]/g,''),negative=s.startsWith('-'),clean=s.replace(/-/g,''),parts=clean.split('.'),whole=(parts.shift()||'').replace(/^0+(?=\d)/,'').replace(/\B(?=(\d{3})+(?!\d))/g,','),dec=parts.join('').replace(/[^0-9]/g,'');return (negative?'-':'')+whole+(dec?'.'+dec:'')},moneyInputValue=v=>num(v)?formatMoneyValue(num(v).toFixed(2)):'',preciseMoneyInputValue=v=>v===undefined||v===null||v===''?'':formatPreciseMoneyValue(String(v)),isMoneyField=(key,label='')=>/(amount|budget|cost|rate|mc|price|retention)/i.test(key+' '+label)&&!/percent|qty|quantity|days|extension|duration/i.test(key+' '+label),bindMoneyInputs=(root=document)=>root.querySelectorAll('[data-money]').forEach(el=>{if(el.dataset.moneyBound)return;el.dataset.moneyBound='1';let precise=el.name==='unitCost'||el.dataset.preciseMoney,clean=(preserve=false)=>{let raw=String(el.value??''),trailing=/\.$/.test(raw),formatted=precise?formatPreciseMoneyValue(raw):formatMoneyValue(raw);el.value=preserve&&precise&&trailing&&!formatted.endsWith('.')?formatted+'.':formatted};el.addEventListener('input',()=>clean(true));el.addEventListener('blur',()=>clean());clean()}),bindPreciseMoneyInputs=(root=document)=>root.querySelectorAll('[data-precise-money]').forEach(el=>{if(el.dataset.preciseMoneyBound)return;el.dataset.preciseMoneyBound='1';let clean=(preserve=false)=>{let raw=String(el.value??''),trailing=/\.$/.test(raw),formatted=formatPreciseMoneyValue(raw);el.value=preserve&&trailing&&!formatted.endsWith('.')?formatted+'.':formatted};el.addEventListener('input',()=>clean(true));el.addEventListener('blur',()=>clean());clean()}),uid=()=>crypto.randomUUID?crypto.randomUUID():String(Date.now()+Math.random());
@@ -5745,6 +5746,7 @@ body.dark-mode table tbody tr.pending-delete-row:hover > td{background:#5c303a!i
 <script src="assets/performance.js"></script>
 <script src="assets/sync-dialog.js"></script>
 <script src="assets/project-monitoring.js"></script>
+<script src="assets/compliance-ui.js"></script>
 
 
 

@@ -91,8 +91,6 @@ async function run() {
     await page.click('#projectViewToggle');
     await page.locator('.project-card-title[data-project="qa-a"]').click();
     await page.waitForSelector('#kindrichProjectMonitoring');
-    assert.match(await page.locator('#kindrichProjectMonitoring').innerText(),/1 of 2 applicable documents complied/);
-    assert.match(await page.locator('#kindrichProjectMonitoring').innerText(),/Upcoming|Approaching/);
     const normalizedDates = await page.evaluate(() => {
       const monitor = window.kindrichProjectMonitoring;
       const millis = Date.UTC(2026, 11, 10);
@@ -112,8 +110,24 @@ async function run() {
     });
     assert.deepEqual(normalizedDates.slice(0, 8), Array(8).fill('2026-12-10'), 'all supported timestamp forms normalize consistently');
     assert.deepEqual(normalizedDates.slice(8), ['', '', ''], 'missing and invalid timestamps are safe');
-    await page.click('[data-kindrich-toggle-documents]');
-    assert.equal(await page.locator('.kindrich-checklist').isVisible(),true);
+    await page.waitForSelector('[data-kindrich-monitor-toggle]');
+    await page.waitForTimeout(80);
+    assert.equal(await page.locator('#kindrichMonitorDetails').isVisible(), false, 'monitor details are collapsed by default');
+    await page.click('[data-kindrich-monitor-toggle]');
+    assert.equal(await page.locator('#kindrichMonitorDetails').isVisible(), true, 'monitor details can be expanded');
+    assert.match(await page.locator('#kindrichProjectMonitoring').innerText(),/1\/2 complied/);
+    assert.match(await page.locator('#kindrichProjectMonitoring').innerText(),/Upcoming|Approaching/);
+    assert.equal(await page.locator('.kindrich-simple-document').count(), 2, 'expanded monitor renders the document checklist');
+    assert.equal(await page.locator('.kindrich-simple-retention-grid').count(), 1, 'expanded monitor renders compact retention details');
+    assert.equal(await page.locator('.kindrich-monitor-compact-summary').count(), 0, 'collapsed summary cards are removed');
+    await page.click('[data-kindrich-monitor-toggle]');
+    assert.equal(await page.locator('#kindrichMonitorDetails').isVisible(), false, 'monitor details can be collapsed');
+    const documentsTab = page.locator('.records-panel .tabs .tab').filter({hasText:'Documents'}).first();
+    if (await documentsTab.count()) {
+      await documentsTab.click();
+      await page.waitForSelector('.compliance-documents-table');
+      assert.equal(await page.locator('.compliance-documents-table [data-compliance-check]').count(), 2, 'dedicated document compliance tab remains available');
+    }
     await page.click('#back');
     await page.locator('.project-card-title[data-project="qa-b"]').click();
     await page.waitForTimeout(80);
@@ -122,6 +136,7 @@ async function run() {
     await page.click('#back');
     await page.locator('.project-card-title[data-project="qa-a"]').click();
     await page.waitForSelector('#kindrichProjectMonitoring');
+    assert.equal(await page.locator('[data-kindrich-monitor-toggle]').getAttribute('aria-expanded'), 'false', 'opening a project resets monitoring to collapsed');
     assert.equal(await page.locator('.detail-summary [data-collection-difference-card]').count(),1,
       'Collected vs Expenses Difference remains available in project details');
     await page.click('.kr-breakdown-toggle');
