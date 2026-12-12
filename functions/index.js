@@ -8,7 +8,12 @@ const { HttpsError, onCall } = require('firebase-functions/v2/https');
 if (!getApps().length) initializeApp();
 const firestore = getFirestore();
 
-const deleteCollections = new Set(['expenses', 'canvassing']);
+const deleteCollections = new Set([
+  'items', 'purchases', 'manpower', 'manpowerApprovals', 'expenses', 'canvassing',
+  'forwarded', 'vouchering', 'payed', 'deliveries', 'heavyEquipment',
+  'itemConversions', 'purchaseRequests', 'savedRfqs', 'warranties', 'sop',
+  'complianceDocuments'
+]);
 const fingerprintIgnored = new Set(['updatedAt', 'totalsUpdatedAt', 'projectId', 'recordType', 'recordStorage']);
 
 function deleteKey(type) {

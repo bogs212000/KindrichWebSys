@@ -424,7 +424,7 @@ function editUser(id){let u=db.users.find(x=>x.id===id);if(!u)return;configEditi
 function deleteKey(type){return type==='project'?'projects':type==='user'?'users':type==='role'?'roles':type==='documents'?'complianceDocuments':type==='expense'?'expenses':type}
 function deleteLabel(type,id){let key=deleteKey(type),row=(db[key]||[]).find(x=>x.id===id)||{};return row.name||row.username||row.description||row.category||row.code||row.supplier||row.payee||row.entity||row.date||id}
 function sameDeleteRequest(request,type,id){return String(request?.status||'').toLowerCase()==='pending'&&String(deleteKey(request?.type||''))===String(deleteKey(type))&&String(request?.recordId||'')===String(id||'')}
-function requestDelete(type,id){let key=deleteKey(type),row=(db[key]||[]).find(x=>x.id===id);if(!row){alert('Record not found.');return}let label=deleteLabel(type,id);if(!confirm('Request delete for '+label+'?'))return;db.deleteRequests=db.deleteRequests||[];if(db.deleteRequests.some(x=>sameDeleteRequest(x,type,id))){alert('This data is already requested for deletion.');return}let request={id:uid(),type,recordId:id,label,requestedBy:currentUser().username,requestedAt:new Date().toISOString().slice(0,19).replace('T',' '),status:'Pending'};db.deleteRequests.unshift(request);window.pendingEditUndo={type:'deleteRequest',requestIds:[request.id],label,expires:Date.now()+10000};writeLog('Update','Delete Request',type+': '+label);save()}
+async function requestDelete(type,id,button){let key=deleteKey(type),row=(db[key]||[]).find(x=>x.id===id&&!x.deleted);if(!row){alert('Record not found.');return}let label=deleteLabel(type,id);if(!confirm('Request delete for '+label+'?'))return;db.deleteRequests=db.deleteRequests||[];if(db.deleteRequests.some(x=>sameDeleteRequest(x,type,id))){alert('This data is already requested for deletion.');return}if(button){button.disabled=true;button.dataset.deletionSubmitting='1';button.dataset.originalText=button.textContent;button.textContent='Submitting Request...'}let request={id:uid(),type,recordId:id,label,requestedBy:currentUser().username,requestedAt:new Date().toISOString().slice(0,19).replace('T',' '),status:'Pending',project:row.project??row.projectId??'',company:row.company??db.projects.find(p=>String(p.id)===String(row.project??row.projectId))?.company??company,amount:num(row.amount??row.totalAmount??row.totalCost??0)};db.deleteRequests.unshift(request);window.pendingEditUndo={type:'deleteRequest',requestIds:[request.id],label,expires:Date.now()+10000};writeLog('Update','Delete Request',type+': '+label);try{await save();notifySuccess('Deletion request submitted successfully')}catch(error){db.deleteRequests=db.deleteRequests.filter(item=>item.id!==request.id);if(button){button.disabled=false;button.dataset.deletionSubmitting='';button.textContent=button.dataset.originalText||'Delete'}alert('Deletion request was not confirmed: '+(error?.message||error))}}
 function deleteUser(id){let u=db.users.find(x=>x.id===id);if(!u||db.users.length<=1){alert('At least one user is required.');return}requestDelete('user',id)}
 
 function deleteRole(id){let r=db.roles.find(x=>x.id===id);if(!r||db.roles.length<=1){alert('At least one role is required.');return}if(db.users.some(u=>u.role===id)){alert('This role is assigned to a user. Change the user role first.');return}requestDelete('role',id)}function performDelete(type,id){let key=deleteKey(type),removed=(db[key]||[]).find(x=>x.id===id)||{};if(type==='user'){if(db.users.length<=1){alert('At least one user is required.');return false}db.users=db.users.filter(x=>x.id!==id);if(db.activeUser===id)db.activeUser=db.users[0]?.id||'';writeLog('Delete','User',removed.username||id);return true}if(type==='role'){if(db.roles.length<=1){alert('At least one role is required.');return false}if(db.users.some(u=>u.role===id)){alert('This role is assigned to a user. Change the user role first.');return false}db.roles=db.roles.filter(x=>x.id!==id);writeLog('Delete','Role',removed.name||id);return true}const now=new Date().toISOString(),actor=currentUser()?.username||'system',mark=row=>({...row,deleted:true,deletedAt:now,deletedBy:actor,deleteReason:row.deleteReason||'Approved deletion request',previousStatus:row.previousStatus??row.status,updatedAt:now});if(type==='forwarded'&&removed.forwardBatchId){db.forwarded=db.forwarded.map(x=>x.forwardBatchId===removed.forwardBatchId?mark(x):x)}else{db[key]=(db[key]||[]).map(x=>x.id===id?mark(x):x)}writeLog('Delete',type,removed.name||removed.description||removed.category||removed.code||id);if(type==='project'){db.projects=(db.projects||[]).map(x=>x.id===id?mark(x):x);for(let k of ['items','purchases','manpower','manpowerApprovals','expenses','forwarded','canvassing','vouchering','payed','deliveries','heavyEquipment','itemConversions','purchaseRequests','savedRfqs','warranties','sop','generatedExpenses','complianceDocuments'])db[k]=(db[k]||[]).map(x=>String(x.project??x.projectId??'')===String(id)?mark(x):x);if(projectId===id){projectId=null;page='projects'}}return true}
@@ -933,7 +933,7 @@ function cleanWorkspace(workspace){
 }
 // Project records live in projects/{id}; each shared field has its own document.
 const projectDocumentCollections=new Set(['items','purchases','manpower','manpowerApprovals','expenses','canvassing','forwarded','vouchering','payed','deliveries','heavyEquipment','itemConversions','purchaseRequests','savedRfqs','warranties','sop','complianceDocuments']);
-const permanentDeleteCollections=new Set(['expenses','canvassing']);
+const permanentDeleteCollections=new Set(['items','purchases','manpower','manpowerApprovals','expenses','canvassing','forwarded','vouchering','payed','deliveries','heavyEquipment','itemConversions','purchaseRequests','savedRfqs','warranties','sop','complianceDocuments']);
 const projectRecordDocId=(type,id)=>encodeURIComponent(String(type||'record'))+'__'+encodeURIComponent(String(id||uid()));
 function projectMetadata(project){const metadata={...project};for(const key of projectDocumentCollections)delete metadata[key];return metadata}
 // The merged workspace may contain legacy rows that are absent from the
@@ -1183,7 +1183,7 @@ const parent=c.parent.join('/'),parentData=values.get(parent);if(!parentData||pa
 }
 if(syncIdentity()!==op.uid)throw Object.assign(new Error('Account changed'),{code:'sync/account'});for(const key of dirty){const value=values.get(key);if(value===null)tx.delete(paths.get(key));else tx.set(paths.get(key),{...value,updatedAt:serverTimestamp()})}})}
 const deleteConflict=message=>Object.assign(new Error(message),{code:'sync/conflict'});
-async function targetVersion(row){const bytes=new TextEncoder().encode(syncCore.fingerprint(syncRecordValue(row,{key:'expenses'})));return [...new Uint8Array(await crypto.subtle.digest('SHA-256',bytes))].map(x=>x.toString(16).padStart(2,'0')).join('')}
+async function targetVersion(row,type='expenses'){const bytes=new TextEncoder().encode(syncCore.fingerprint(syncRecordValue(row,{key:type})));return [...new Uint8Array(await crypto.subtle.digest('SHA-256',bytes))].map(x=>x.toString(16).padStart(2,'0')).join('')}
 async function legacyTargetVersion(row){const bytes=new TextEncoder().encode(syncCore.fingerprint(row));return [...new Uint8Array(await crypto.subtle.digest('SHA-256',bytes))].map(x=>x.toString(16).padStart(2,'0')).join('')}
 function canvassingDeleteDependencies(recordId,projectId){
   const references=record=>String(record.sourceCanvassId||'')===String(recordId)
@@ -1202,39 +1202,51 @@ async function prepareDeleteRequests(op,workspace){
     const row=matches[0],owner=row.project??row.projectId;
     if(owner==null||!String(owner))throw deleteConflict('Project reference required for deletion');
     request.project=String(owner);
-    request.targetVersion=await targetVersion(row);
+    request.targetVersion=await targetVersion(row,key);
     const live=(workspace.deleteRequests||[]).find(item=>item.id===request.id);
     if(live)Object.assign(live,{project:request.project,targetVersion:request.targetVersion});
   }
 }
+async function processDeletionRequests(requests){
+  const unique=[...new Map(requests.map(request=>[request.id,request])).values()];
+  if(!unique.length)return {successful:0,failed:0};
+  if(!confirm('Permanently delete '+unique.length+' selected record(s)? This cannot be undone.'))return {cancelled:true};
+  if(!await requireAdminDeletePassword())return {cancelled:true};
+  const results=[]; window.kindrichDeleteBulkContext={skipConfirm:true,skipPassword:true,total:unique.length,completed:0};
+  try{for(const [index,request] of unique.entries()){window.kindrichDeleteBulkContext.completed=index;const progressButton=document.querySelector('[data-admin-delete-approve]');if(progressButton)progressButton.textContent=`Processing ${index+1} of ${unique.length}...`;try{await window.approveKindrichDelete([request.id]);const updated=(db.deleteRequests||[]).find(item=>String(item.id)===String(request.id));results.push({id:request.id,status:updated?.status==='Deleted'?'Deleted':updated?.status||'Unresolved'})}catch(error){results.push({id:request.id,status:'Failed',error:String(error?.message||error)})}}}
+  finally{window.kindrichDeleteBulkContext=null}
+  const failed=results.filter(result=>result.status!=='Deleted');notifySuccess(`${results.length-failed.length} deleted, ${failed.length} failed`);return {results}
+}
 window.approveKindrichDelete=async ids=>{
   if(syncRunning||syncActionError||!syncServerReady||!navigator.onLine||!syncIdentity()||!window.isKindrichDeleteApprover?.()){alert('Online authenticated Admin, IT, or Superadmin and confirmed data required.');return}
   const requests=(db.deleteRequests||[]).filter(r=>ids.includes(r.id)&&r.status==='Pending');if(!requests.length)return;
-  if(requests.length!==1){alert('Confirm deletion requests individually; bulk deletion is not supported.');return}
+  if(requests.length>1){return processDeletionRequests(requests)}
   const req=requests[0],type=deleteKey(req.type);
-  if(!permanentDeleteCollections.has(type)){alert('Permanent deletion is currently supported only for verified project expenses and canvassing. This '+String(req.type||'legacy')+' request remains pending.');return}
+  if(!permanentDeleteCollections.has(type)){alert('Permanent deletion is not supported for '+String(req.type||'legacy')+' records in the current authoritative service. The request remains pending for review.');return}
   let matches=(db[type]||[]).filter(r=>String(r.id)===String(req.recordId));if(req.project!=null)matches=matches.filter(r=>String(r.project??r.projectId??'')===String(req.project));
-  if(matches.length!==1){alert(matches.length?'Cannot safely identify this record: its ID is duplicated. Nothing was deleted.':'Cannot find the requested record in confirmed data. Nothing was deleted.');return}
+  if(matches.length!==1){alert(matches.length?'Multiple matching records were found. Select and review the correct record before deleting.':'The original record could not be located. Review the deletion request details.');return}
   const row=matches[0],rowProjects=[row.project,row.projectId].filter(value=>value!=null&&String(value).trim()!=='').map(String);
-  if(new Set(rowProjects).size>1){alert('The record has conflicting project references. Nothing was deleted.');return}
+  if(new Set(rowProjects).size>1){alert('The record has conflicting project references. Review the deletion request before deleting.');return}
   const resolvedProject=rowProjects[0]||String(req.project||'');
-  if(!resolvedProject||req.project!=null&&String(req.project)!==resolvedProject){alert('The record project cannot be verified against this request. Nothing was deleted.');return}
+  if(!resolvedProject||req.project!=null&&String(req.project)!==resolvedProject){alert('The record project cannot be verified against this request. Review the deletion request details.');return}
   const owner=(db.projects||[]).find(p=>String(p.id)===resolvedProject),assigned=currentUser()?.companyAccess??currentUser()?.companies;if(!owner||(Array.isArray(assigned)&&!assigned.some(id=>String(id)===String(owner.company)))){alert('Project company authorization requires review.');return}
   if(type==='canvassing'){
     const dependencies=canvassingDeleteDependencies(req.recordId,resolvedProject);
     if(dependencies.length){alert('Cannot delete this canvassing record while '+dependencies.length+' purchase request or voucher record(s) still reference it. Resolve those records first; nothing was deleted.');return}
   }
-  const currentVersion=await targetVersion(row),previousVersion=await legacyTargetVersion(row);
-  if(req.targetVersion&&req.targetVersion!==currentVersion&&req.targetVersion!==previousVersion){alert('Record changed after request. Cancel and submit a new reviewed request.');return}
-  if(String(req.project||'')!==resolvedProject||req.targetVersion!==currentVersion){
+  const currentVersion=await targetVersion(row,type),previousVersion=await legacyTargetVersion(row);
+  if(req.targetVersion&&req.targetVersion!==currentVersion&&req.targetVersion!==previousVersion){alert('Record changed after request. The deletion was not performed. Review the current record and submit a new request.');return}
+  const needsTargetNormalization=String(req.project||'')!==resolvedProject||req.targetVersion!==currentVersion;
+  const label=type==='canvassing'?'canvassing record':type==='expenses'?'expense':String(type||'business')+' record',amount=type==='expenses'?money(row.amount):type==='canvassing'?money(canvassTotal(row)):money(row.amount??row.totalAmount??row.totalCost??0);
+  const bulkContext=window.kindrichDeleteBulkContext;
+  if(!bulkContext?.skipConfirm&&!confirm('Permanently delete '+label+' '+req.label+' (project '+resolvedProject+(amount&&type!=='manpower'?', '+amount:'')+')? This action cannot be undone.'))return;
+  // Legacy requests are normalized only after the administrator confirms the
+  // uniquely resolved record. This removes the old second-confirmation stop.
+  if(needsTargetNormalization){
     req.project=resolvedProject;req.targetVersion=currentVersion;
-    try{await save()}catch(error){alert('Could not save the verified deletion target: '+error.message);return}
-    alert('The legacy request now matches one confirmed record and its project. Nothing was deleted. Review the project and record, then confirm again.');
-    return;
+    try{await save()}catch(error){alert('Deletion was not confirmed because the verified target could not be saved: '+(error?.message||error));return}
   }
-  const label=type==='canvassing'?'canvassing record':'expense',amount=type==='expenses'?money(row.amount):money(row.amount??canvassTotal(row));
-  if(!confirm('Permanently delete '+label+' '+req.label+' (project '+req.project+(type==='expenses'?', '+amount:'')+')?'))return;
-  if(!await requireAdminDeletePassword())return;
+  if(!bulkContext?.skipPassword&&!await requireAdminDeletePassword())return;
   if(syncRunning||syncActionError||!syncIdentity()||!window.isKindrichDeleteApprover?.())return;
   const current=(db.deleteRequests||[]).find(r=>r.id===req.id);if(!current||!syncCore.eq(current,req)||current.status!=='Pending'){alert('Request changed; refresh and review.');return}
   db[type]=db[type].filter(r=>!(String(r.id)===String(req.recordId)&&String(r.project??r.projectId)===String(req.project)));
@@ -5747,6 +5759,7 @@ body.dark-mode table tbody tr.pending-delete-row:hover > td{background:#5c303a!i
 <script src="assets/sync-dialog.js"></script>
 <script src="assets/project-monitoring.js"></script>
 <script src="assets/compliance-ui.js"></script>
+<script src="assets/deletion-system.js"></script>
 
 
 
